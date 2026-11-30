@@ -28689,8 +28689,8 @@ function Inicio({ veiculos, setVeiculos, clientes, contratos, setContratos, rese
                 _setPSaving(false);
               },
               pDel: async function(id){
-                if(!window.confirm('Excluir lançamento?'))return;
-                try{await db.del("orcamento_pessoal",id);_orcBroadcast({removido:id});_syncOrc(function(p){return _orcAplicarLocal(p,{removido:id});});}catch(e){}
+                if(!window.confirm('Excluir lançamento?'))return false;
+                try{await db.del("orcamento_pessoal",id);_orcBroadcast({removido:id});_syncOrc(function(p){return _orcAplicarLocal(p,{removido:id});});return true;}catch(e){console.error('Excluir:',e);return false;}
               },
               pBaixar: async function(it){
                 /* Nunca reimplementar a lógica de baixa aqui — SEMPRE delegar
@@ -41838,6 +41838,34 @@ async function baixarOrcPessoalItem(orcItens, itemId, mesAlvo, dataPag) {
   return { id: _itBx.id, patch: _updBx || { status: _stBx, data_pagamento: _hjBx } };
 }
 
+/* [excluir-pessoal] Exclusão de um item do Orçamento Pessoal a partir de FORA da
+   tela do Orçamento Pessoal (janela do cartão da Agenda) — mesma regra de
+   _excluirPrevP/_del: recorrente cuja própria data é de outro mês é uma
+   ocorrência PROJETADA; se já existe a linha-filha do mês, é ela que se apaga;
+   só quando não há filha é que a exclusão atinge a recorrência inteira (e o aviso
+   diz isso). Retorna {removido:id} pra quem chamou sincronizar as cópias
+   ([orc-sync]), ou null se não achou o item ou o usuário desistiu. O "Desfazer"
+   vem da camada do `db` ([desfazer-6s]). */
+async function excluirOrcPessoalItem(orcItens, itemId, mesAlvo) {
+  var _mesAlvoEx = mesAlvo || _brNow().toISOString().slice(0, 7);
+  var _tplEx = (orcItens || []).find(function(x){ return String(x.id) === String(itemId); });
+  if (!_tplEx) return null;
+  var _emTplEx = _tplEx.data ? _tplEx.data.slice(0, 7) : _tplEx.mes;
+  var _ehProjEx = !!(_tplEx.recorrente && _emTplEx && _emTplEx !== _mesAlvoEx);
+  var _alvoEx = _tplEx.id;
+  var _msgEx = 'Excluir "' + (_tplEx.descricao || 'lançamento') + '"?';
+  if (_ehProjEx) {
+    var _filhoEx = (orcItens || []).find(function(x){
+      return String(x.recorrencia_origem_id) === String(_tplEx.id) && (x.data ? x.data.slice(0, 7) : x.mes) === _mesAlvoEx;
+    });
+    if (_filhoEx) { _alvoEx = _filhoEx.id; _msgEx = 'Excluir o lançamento deste mês de "' + (_tplEx.descricao || '') + '"?'; }
+    else _msgEx = 'Excluir a recorrência inteira ("' + (_tplEx.descricao || '') + '")? Isso remove o lançamento fixo de TODOS os meses.';
+  }
+  if (!window.confirm(_msgEx)) return null;
+  await db.del("orcamento_pessoal", _alvoEx);
+  return { removido: _alvoEx };
+}
+
 /* ═══ [orc-sync] Propagação de UMA gravação de `orcamento_pessoal` para TODAS
    as cópias vivas da tabela ═══════════════════════════════════════════════
 
@@ -42197,6 +42225,8 @@ function PessoalDash({
         ,React.createElement('button',{onClick:function(){setPModal(false);setPEdit(null);setPForm({tipo:'despesa',categoria:'Moradia'});},style:{border:'1.5px solid '+C.border,background:'transparent',borderRadius:16,padding:'14px',fontSize:14,fontWeight:700,cursor:'pointer',color:'var(--c-text)'}},'Cancelar')
         ,React.createElement('button',{onClick:pSave,disabled:pSaving,style:{border:'none',background:pForm.tipo==='receita'?'linear-gradient(135deg,#15803d,#34C759)':'linear-gradient(135deg,#b91c1c,#FF453A)',color:'#fff',borderRadius:16,padding:'14px',fontSize:14,fontWeight:700,cursor:pSaving?'not-allowed':'pointer',opacity:pSaving?.7:1}},pSaving?'Salvando...':(pEdit?'Salvar Alterações':'Adicionar'))
       )
+      /* [excluir-pessoal] só em lançamento já gravado (pEdit); a ocorrência projetada ainda sem registro não tem o que excluir */
+      ,(pEdit&&podeExcluir())&&React.createElement('button',{onClick:async function(){var _ok=await pDel(pEdit);if(_ok){setPModal(false);setPEdit(null);setPForm({tipo:'despesa',categoria:'Moradia'});}},style:{width:'100%',marginTop:12,border:'1.5px solid '+C.red+'55',background:'transparent',color:C.red,borderRadius:16,padding:'13px',fontSize:14,fontWeight:700,cursor:'pointer'}},'🗑️ Excluir lançamento')
   );
 
   return React.createElement(React.Fragment,null
@@ -44211,6 +44241,16 @@ function OrcamentoPessoal({ contratos, despesas, receitas, manutencoes, multas, 
                       :React.createElement('div',{style:{width:_ds2,height:_ds2,borderRadius:'50%',background:dotColor2,opacity:isFutureFar2?0.4:1,border:'1.5px solid var(--c-card,#1c1c1e)',flexShrink:0,marginTop:_dp2}});
                     var _canSwipe=!ev.paid;
                     var _editFn2=function(){var _it=itens.find(function(x){return x.id===ev.id;});if(_it){setForm(Object.assign({},_it));setEdit(_it.id);setModal(true);}};
+                    /* [excluir-pessoal] mesma regra de recorrência do ItemCard (_del): ocorrência projetada apaga a filha do mês, ou a recorrência inteira se não houver filha */
+                    var _delFn2=function(){
+                      var _itD=ev._raw||itens.find(function(x){return x.id===ev.id;});
+                      if(!_itD) return;
+                      if(efetivoMes(_itD)!==filtroMes){
+                        var _filhoD=itens.find(function(x){return String(x.recorrencia_origem_id)===String(_itD.id)&&efetivoMes(x)===filtroMes;});
+                        if(_filhoD){ remove(_filhoD.id); }
+                        else { if(!confirm('Excluir a recorrência inteira?')) return; remove(_itD.id); }
+                      } else { remove(_itD.id); }
+                    };
                     var dateLbl=(ei===0||(evs2[ei-1]&&evs2[ei-1].id!==ev.id))?( isToday2?'Hoje · '+_fmtDt2(date):_fmtDt2(date) ):null;
                     var _valFmt2=fmtBRL(ev.value).split(',')[0];
                     var sub2=isRec2
@@ -44229,8 +44269,8 @@ function OrcamentoPessoal({ contratos, despesas, receitas, manutencoes, multas, 
                     );
                     _result2.push(
                       _canSwipe
-                        ? React.createElement(SwipeRow,{key:rowKey,onBaixar:function(){_agBaixarP(ev);},baixarLabel:isRec2?'✅ Receber':'💸 Baixar',onEdit:_editFn2,wrapStyle:{marginBottom:8}},_rowContent2)
-                        : React.createElement('div',{key:rowKey,style:{marginBottom:8}},_rowContent2)
+                        ? React.createElement(SwipeRow,{key:rowKey,onBaixar:function(){_agBaixarP(ev);},baixarLabel:isRec2?'✅ Receber':'💸 Baixar',onEdit:_editFn2,onDelete:_delFn2,wrapStyle:{marginBottom:8}},_rowContent2)
+                        : React.createElement(SwipeRow,{key:rowKey,onDelete:_delFn2,wrapStyle:{marginBottom:8}},_rowContent2)
                     );
                   });
                 });
@@ -45170,7 +45210,11 @@ function OrcamentoPessoal({ contratos, despesas, receitas, manutencoes, multas, 
           fontSize:15,fontWeight:800,cursor:saving?'default':'pointer',
           boxShadow:saving?'none':'0 4px 16px '+C.purple+'44'},
           onClick:save,disabled:saving},
-          saving?'Salvando...':'💾 Salvar')
+          saving?'Salvando...':'💾 Salvar'),
+        /* [excluir-pessoal] só em lançamento já gravado (edit) */
+        (edit&&podeExcluir())&&React.createElement('button',{style:{width:'100%',padding:'13px',borderRadius:14,background:'transparent',color:C.red,border:'1.5px solid '+C.red+'55',fontSize:14,fontWeight:700,cursor:'pointer'},
+          onClick:async function(){ if(!window.confirm('Excluir este lançamento?')) return; try{ await remove(edit); setModal(false); }catch(e){ console.error('Excluir:',e); } }},
+          '🗑️ Excluir lançamento')
       )
     )
   );
@@ -56801,7 +56845,25 @@ function CalendarioKanban2({ contratos, multas, veiculos, setVeiculos, clientes,
             if (_e && _e.tipo === "lembrete") { setLembEdit((lembretes||[]).find(function(l){ return l.id === _e.id; }) || null); return; } // [lembrete-editar-excluir]
             _agk2Executar(_e, null, false);
           },
-          onExcluir:   function(){ var _e = acaoModal; setAcaoModal(null); lembreteExcluir((lembretes||[]).find(function(l){ return l.id === _e.id; }), _e.id, setLembretes); },
+          onExcluir:   function(){
+            var _e = acaoModal; setAcaoModal(null);
+            /* [excluir-pessoal] despesa/receita do Orçamento Pessoal: exclui direto daqui, sem trocar de tela */
+            if (_e && _e.tab === "pessoal") {
+              (async function() {
+                try {
+                  var _rEx = await excluirOrcPessoalItem(orcItensRaw || orcItens, _e.id, _e.data ? _e.data.slice(0, 7) : null);
+                  if (!_rEx) return;
+                  _orcBroadcast(_rEx);
+                  if (onOrcAtualizado) onOrcAtualizado(_rEx);
+                } catch(err) {
+                  if (toast) toast('Erro ao excluir', 'error');
+                  else window.dispatchEvent(new CustomEvent('ag:toast', { detail: { msg: 'Erro ao excluir', type: 'error' } }));
+                }
+              })();
+              return;
+            }
+            lembreteExcluir((lembretes||[]).find(function(l){ return l.id === _e.id; }), _e.id, setLembretes);
+          },
           onAdiar:     function(){ var _e = acaoModal; setAcaoModal(null); setAdiarAberto(false); _agk2Marcar(_e, { ate: adiarQuando }); },
           onResolver:  function(){ var _e = acaoModal; setAcaoModal(null); _agk2Marcar(_e, { resolvido: true }); }
         })
@@ -57094,11 +57156,11 @@ function _agk2ModalAcao(o) {
              ação principal ali é emitir, então "não emitir" não pode roubar o
              lugar dela — mas precisa caber na janela sem virar um quarto botão
              espremido na mesma linha (390px não comporta três). */
-          , (ehLembrete && o.onExcluir) && React.createElement('button', {
+          , ((ehLembrete || (ev.tab === "pessoal" && podeExcluir())) && o.onExcluir) && React.createElement('button', {
               className:bCls(Ghost(C.red)),
               style:Object.assign({}, bStyle(Ghost(C.red)), { width:"100%", textAlign:"center" }),
               onClick:o.onExcluir
-            }, "🗑️ Excluir lembrete")
+            }, ehLembrete ? "🗑️ Excluir lembrete" : "🗑️ Excluir lançamento")
           , (podeResolver && !semAcao) && React.createElement('button', {
               className:bCls(Ghost(C.sub)),
               style:Object.assign({}, bStyle(Ghost(C.sub)), { width:"100%", textAlign:"center" }),
@@ -68792,6 +68854,217 @@ body.platina.neve .tl-dot { border-color:#DCDCD7; }
     background:var(--c-bg) !important;
     border-bottom:1px solid rgba(184,162,102,.32) !important;
     box-shadow:0 6px 16px rgba(0,0,0,.22) !important;
+  }
+}
+</style>
+
+<style id="agenda-cabecalho-pc-identico-mobile-v3">
+/* [agenda-cabecalho-pc-v3] PC (≥768px): o cabeçalho da data da Agenda herda EXATAMENTE as mesmas regras que o mobile
+   (.agk2-board-mobile / .agk2-timeline) — cores por tema, contorno, sombra, raio, padding, fontes. Cada regra abaixo é uma cópia
+   automática de uma regra do mobile, com o seletor trocado para o board do PC; ficam por último pra valerem sobre as regras antigas
+   que só existiam no PC. Painel, corpo e cartões não são tocados.
+   REVERSÃO: apague este bloco inteiro. */
+@media (min-width:768px) {
+  .agk2-board:not(.agk2-board-mobile) .agk2-day-col-head {
+    position:static !important;flex:0 0 auto;
+  }
+  .agk2-board:not(.agk2-board-mobile) .agk2-day-col-head {
+    height:38px !important;
+      min-height:38px !important;
+      max-height:38px !important;
+      box-sizing:border-box !important;
+      padding:0 12px !important;
+      margin-bottom:8px !important;
+      display:flex !important;
+      flex-direction:row !important;
+      align-items:center !important;
+      gap:0 !important;
+      border-radius:17px !important;
+  }
+  body.dark .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.dim .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.indigo .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.midnight .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.onix .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: color-mix(in srgb, var(--c-card, #20242d) 92%, white 8%) !important;
+      color: var(--c-text, #eef2f8) !important;
+      border: 0 !important;
+      border-bottom: 1px solid color-mix(in srgb, var(--c-border, rgba(255,255,255,.08)) 85%, transparent) !important;
+      border-radius: 21px 21px 0 0 !important;
+      box-shadow: none !important;
+      margin: 0 !important;
+      padding: 12px 16px !important;
+  }
+  body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix)
+.agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    border-bottom: 1px solid rgba(157,148,128,.075) !important;
+      box-shadow: none !important;
+  }
+  body.dark .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.dim .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.indigo .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.midnight .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  body.onix .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: color-mix(in srgb, var(--c-card, #20242d) 24%, transparent) !important;
+      color: var(--c-text, #eef2f8) !important;
+      border: 0 !important;
+      border-bottom: 1px solid rgba(255,255,255,.045) !important;
+      box-shadow: none !important;
+  }
+  html body.onix .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  html body.indigo .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: rgba(255,255,255,.065) !important;
+      border-bottom: 1px solid rgba(255,255,255,.055) !important;
+  }
+  html body.dim .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  html body.dark .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  html body.midnight .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: #293e60 !important;
+      border-bottom: 1px solid rgba(170,195,235,.10) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: linear-gradient(180deg,#f7f6f6 0%,#f3f2f0 100%) !important;
+      border-bottom: 1px solid rgba(110,104,98,.17) !important;
+      box-shadow: inset 0 1px 0 #fff,0 5px 10px -6px rgba(0,0,0,.28) !important;
+  }
+  html body:is(.dark,.dim,.midnight) .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: #2a3547 !important;
+      border-bottom: 1px solid rgba(120,140,170,.18) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.09),0 5px 10px -6px rgba(0,0,0,.7) !important;
+  }
+  html body:is(.indigo,.onix) .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: #27282c !important;
+      border-bottom: 1px solid rgba(84,84,88,.35) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.09),0 5px 10px -6px rgba(0,0,0,.7) !important;
+  }
+  html body.dim .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: #223049 !important;
+      border-bottom: 1px solid rgba(170,195,235,.07) !important;
+      box-shadow: 0 4px 8px -7px rgba(0,0,0,.35) !important;
+  }
+  html body.indigo .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background: #2c2e46 !important;
+      border-bottom: 1px solid rgba(160,170,225,.08) !important;
+      box-shadow: 0 4px 8px -7px rgba(0,0,0,.35) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color: #D5D7CC !important;
+      background-image: linear-gradient(180deg,
+        rgba(213,215,204,.98) 0%,
+        rgba(205,210,197,.96) 100%) !important;
+      background-repeat: no-repeat !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-board:not(.agk2-board-mobile) .agk2-day-col-head {
+    background: linear-gradient(180deg, #D5D7CC 0%, #C9CEBF 100%) !important;
+      background-color: #D5D7CC !important;
+      background-image: linear-gradient(180deg, #D5D7CC 0%, #C9CEBF 100%) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#7a8194 !important;
+      background-image:linear-gradient(180deg,rgba(255,255,255,.18),rgba(255,255,255,0) 60%),linear-gradient(90deg,#7a8194,#9894a0) !important;
+      border-bottom:1px solid transparent !important; box-shadow:none !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head *:not(svg):not(svg *) {
+    color:#ffffff !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head svg,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head svg * {
+    color:#f4eff8 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dow {
+    color:#f4eff8 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dom {
+    color:#ffffff !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-hoje-tag {
+    background:rgba(255,255,255,.2) !important; color:#f4eff8 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-left > svg:first-child,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-left > svg:first-child *[stroke]:not([stroke="none"]) {
+    stroke:#ffd596 !important; color:#ffd596 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-left > svg:first-child *[fill]:not([fill="none"]) {
+    fill:#ffd596 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq * {
+    color:#ffe0ae !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq.neg,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq.neg * {
+    color:#ffc9c3 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.55),inset 0 0 0 1px rgba(255,255,255,.14) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head *:not(svg):not(svg *) {
+    text-shadow:0 1px 2px rgba(28,30,46,.55),0 0 1px rgba(28,30,46,.35) !important;font-weight:800 !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#7a8194 !important;
+      background-image:linear-gradient(180deg,rgba(255,255,255,.22) 0%,rgba(255,255,255,0) 45%,rgba(40,44,60,.14) 100%),linear-gradient(100deg,#7a8194 0%,#9894a0 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.50),inset 0 -1px 0 rgba(40,44,60,.15) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#6d758a !important;
+      background-image:linear-gradient(90deg,#6d758a 0%,#6d758a 24%,#9aa0b4 56%,#6a7286 84%,#626a7e 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.30) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq,
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head .agk2-dh-liq * {
+    color:#ffe3a8 !important; font-weight:700 !important; text-shadow:0 1px 1px rgba(30,34,50,.40) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#6d758a !important;
+      background-image:linear-gradient(180deg,rgba(255,255,255,.18) 0%,rgba(255,255,255,0) 55%),linear-gradient(90deg,#6d758a 0%,#6d758a 24%,#9aa0b4 56%,#6a7286 84%,#626a7e 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 10px -8px rgba(40,44,60,.38) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(#__) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#b3b8c6 !important;
+      background-image:linear-gradient(90deg,#aab0c0 0%,#c4c8d3 55%,#b3b8c6 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 6px 10px -8px rgba(40,44,60,.22) !important;
+      border-bottom:1px solid transparent !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(#__) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#a4a8b3 !important;
+      background-image:
+        linear-gradient(180deg,rgba(255,255,255,.42) 0%,rgba(255,255,255,.12) 52%,rgba(255,255,255,0) 100%),
+        linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.08)),
+        linear-gradient(90deg,#9ca2ae 0%,#b2b5bf 55%,#a4a8b3 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.85),inset 0 0 0 1px rgba(255,255,255,.26),inset 0 -1px 0 rgba(255,255,255,.32),0 6px 10px -8px rgba(40,44,60,.22) !important;
+      -webkit-backdrop-filter:blur(14px) saturate(150%) !important;
+      backdrop-filter:blur(14px) saturate(150%) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(#__) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#adb1bc !important;
+      background-image:
+        linear-gradient(180deg,rgba(255,255,255,.46) 0%,rgba(255,255,255,.14) 50%,rgba(255,255,255,0) 100%),
+        linear-gradient(100deg,#9aa1b1 0%,#bcc0cb 30%,#c8cbd4 50%,#bbbfca 70%,#a9adb9 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.88),inset 0 0 0 1px rgba(255,255,255,.28),inset 0 -1px 0 rgba(255,255,255,.34),0 6px 10px -8px rgba(40,44,60,.20) !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(#__) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#c6cbd5 !important;
+      background-image:
+        linear-gradient(180deg,rgba(255,255,255,.34) 0%,rgba(255,255,255,.10) 50%,rgba(255,255,255,0) 100%),
+        linear-gradient(100deg,#B4BAC6 0%,#DEE1E7 50%,#B4BAC6 100%) !important;
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.9),inset 0 0 0 1px rgba(255,255,255,.28),inset 0 -1px 0 rgba(42,49,64,.28),0 6px 10px -8px rgba(40,46,62,.28) !important;
+      border-bottom:0 !important;
+      -webkit-backdrop-filter:none !important;
+      backdrop-filter:none !important;
+  }
+  html body:not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix):not(#__) .inicio-fade-top .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    background-color:#eeeeea !important;
+      background-image:linear-gradient(180deg,rgba(245,245,243,.97),rgba(228,228,224,.95)) !important;
+      box-shadow:inset 0 1px 0 #fff,inset 0 -1px 0 rgba(184,162,102,.75),0 6px 10px -8px rgba(80,70,40,.3) !important;
+      border-bottom:0 !important;
+      -webkit-backdrop-filter:none !important;
+      backdrop-filter:none !important;
+  }
+  /* o mobile não gruda o cabeçalho (static) — no PC ele também não deve ficar sticky sobre os cartões */
+  html body .agk2-board:not(.agk2-board-mobile) .agk2-day-col > .agk2-day-col-head {
+    position:relative !important; top:auto !important; z-index:auto !important; flex:0 0 auto !important;
   }
 }
 </style>

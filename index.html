@@ -46866,6 +46866,7 @@ function Financeiro({ despesas, setDespesas, receitas, setReceitas, contas, setC
       var _ctAv = r.contrato_id ? (contratos||[]).find(function(x){ return String(x.id) === String(r.contrato_id); }) : null;
       var _cliAvId = r.cliente_id || (_ctAv && _ctAv.cliente_id) || null;
       var clAv = _cliAvId ? (clientes||[]).find(function(x){ return String(x.id) === String(_cliAvId); }) : null;
+      var veAv = (r.veiculo_id || (_ctAv && _ctAv.veiculo_id)) ? (veiculos||[]).find(function(x){ return String(x.id) === String(r.veiculo_id || _ctAv.veiculo_id); }) : null; /* [fatura-avulsa-veAv] faltava definir (ReferenceError ao imprimir) */
       var _confAv = await window.__agConfirm({ title: "Emitir Fatura", icon: "📤", message: "Emitir fatura de \"" + ((clAv && clAv.nome) || r.descricao || r.categoria || "Receita") + "\" (venc. " + fmtD(faturaAvulsaVencISO(r)) + ")?", okLabel: "Emitir" });
       if (!_confAv.ok) return;
       var hojeAv = _brNow().toISOString().split("T")[0];
@@ -48411,20 +48412,33 @@ function _painelDespCmp(filtroMes, despExibidas){
             var _ctVincFa = r.contrato_id ? contratos.find(function(c){ return c.id == r.contrato_id; }) : null;
             var _clFa = _ctVincFa ? clientes.find(function(c){ return c.id == _ctVincFa.cliente_id; }) : (r.cliente_id ? clientes.find(function(c){ return c.id == r.cliente_id; }) : null);
             var _veFa = r.veiculo_id ? veiculos.find(function(v){ return v.id == r.veiculo_id; }) : (_ctVincFa ? veiculos.find(function(v){ return v.id == _ctVincFa.veiculo_id; }) : null);
-            await printFaturaAvulsa(r, _clFa, _veFa, empresa);
-            // Registra a emissão na própria receita (numero_fatura + data_emissao) pra
-            // essa fatura avulsa passar a aparecer na aba Faturas — sem isso nada era
-            // persistido e a fatura gerada "sumia" (bug reportado pelo usuário).
+            /* [fatura-avulsa-registra-antes] (8/12) A emissão é registrada ANTES de abrir o PDF (número reservado antes do await).
+               Antes o PDF abria primeiro e o registro vinha depois: se o PDF tirava a tela do app (PWA/iPhone) ou dava erro,
+               a fatura nunca era gravada e não aparecia na aba Faturas. A janela do PDF continua sendo aberta dentro do gesto (Safari). */
+            var _numFaAv = r.numero_fatura || proximoNumeroFatura(receitas);
+            var _hjFaAv = r.data_emissao || _brNow().toISOString().slice(0, 10);
+            var _pFaAv = { numero_fatura: _numFaAv, data_emissao: _hjFaAv };
+            if (r.status === "previsto") _pFaAv.status = "emitida";
+            var _rImpFa = Object.assign({}, r, _pFaAv);
+            var _pdfFa = null;
+            try { _pdfFa = printFaturaAvulsa(_rImpFa, _clFa, _veFa, empresa); } catch(e) { console.warn(e); }
             if (!r.numero_fatura) {
-              var _numFaAv = proximoNumeroFatura(receitas);
-              var _hjFaAv = _brNow().toISOString().slice(0, 10);
-              var _pFaAv = { numero_fatura: _numFaAv, data_emissao: _hjFaAv };
-              if (r.status === "previsto") _pFaAv.status = "emitida";
               try {
                 var _updFaAv = await db.patch("receitas", r.id, _pFaAv);
-                setReceitas(function(p){ return p.map(function(x){ return x.id === r.id ? Object.assign({}, x, _updFaAv) : x; }); });
-              } catch(e) { console.warn("Falha ao registrar emissão da fatura avulsa:", e); }
+                setReceitas(function(p){ return p.map(function(x){ return x.id === r.id ? Object.assign({}, x, _pFaAv, _updFaAv || {}) : x; }); });
+                toast(_numFaAv + " emitida!");
+              } catch(e) {
+                if (e && e.conflito && e.registroAtual) {
+                  var _raFa = e.registroAtual;
+                  setReceitas(function(p){ return p.map(function(x){ return x.id === _raFa.id ? _raFa : x; }); });
+                  toast("Essa fatura já tinha sido emitida em outro dispositivo — tela atualizada.");
+                } else {
+                  console.error("Falha ao registrar emissão da fatura avulsa:", e);
+                  toast("A fatura abriu, mas não foi registrada: " + (e && e.message || "falha desconhecida"));
+                }
+              }
             }
+            if (_pdfFa) { try { await _pdfFa; } catch(e) {} }
           } : null;
 
           return React.createElement(SwipeRow, { key: r.id,

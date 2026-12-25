@@ -46866,7 +46866,6 @@ function Financeiro({ despesas, setDespesas, receitas, setReceitas, contas, setC
       var _ctAv = r.contrato_id ? (contratos||[]).find(function(x){ return String(x.id) === String(r.contrato_id); }) : null;
       var _cliAvId = r.cliente_id || (_ctAv && _ctAv.cliente_id) || null;
       var clAv = _cliAvId ? (clientes||[]).find(function(x){ return String(x.id) === String(_cliAvId); }) : null;
-      var veAv = (r.veiculo_id || (_ctAv && _ctAv.veiculo_id)) ? (veiculos||[]).find(function(x){ return String(x.id) === String(r.veiculo_id || _ctAv.veiculo_id); }) : null; /* [fatura-avulsa-veAv] faltava definir (ReferenceError ao imprimir) */
       var _confAv = await window.__agConfirm({ title: "Emitir Fatura", icon: "📤", message: "Emitir fatura de \"" + ((clAv && clAv.nome) || r.descricao || r.categoria || "Receita") + "\" (venc. " + fmtD(faturaAvulsaVencISO(r)) + ")?", okLabel: "Emitir" });
       if (!_confAv.ok) return;
       var hojeAv = _brNow().toISOString().split("T")[0];
@@ -48412,33 +48411,20 @@ function _painelDespCmp(filtroMes, despExibidas){
             var _ctVincFa = r.contrato_id ? contratos.find(function(c){ return c.id == r.contrato_id; }) : null;
             var _clFa = _ctVincFa ? clientes.find(function(c){ return c.id == _ctVincFa.cliente_id; }) : (r.cliente_id ? clientes.find(function(c){ return c.id == r.cliente_id; }) : null);
             var _veFa = r.veiculo_id ? veiculos.find(function(v){ return v.id == r.veiculo_id; }) : (_ctVincFa ? veiculos.find(function(v){ return v.id == _ctVincFa.veiculo_id; }) : null);
-            /* [fatura-avulsa-registra-antes] (8/12) A emissão é registrada ANTES de abrir o PDF (número reservado antes do await).
-               Antes o PDF abria primeiro e o registro vinha depois: se o PDF tirava a tela do app (PWA/iPhone) ou dava erro,
-               a fatura nunca era gravada e não aparecia na aba Faturas. A janela do PDF continua sendo aberta dentro do gesto (Safari). */
-            var _numFaAv = r.numero_fatura || proximoNumeroFatura(receitas);
-            var _hjFaAv = r.data_emissao || _brNow().toISOString().slice(0, 10);
-            var _pFaAv = { numero_fatura: _numFaAv, data_emissao: _hjFaAv };
-            if (r.status === "previsto") _pFaAv.status = "emitida";
-            var _rImpFa = Object.assign({}, r, _pFaAv);
-            var _pdfFa = null;
-            try { _pdfFa = printFaturaAvulsa(_rImpFa, _clFa, _veFa, empresa); } catch(e) { console.warn(e); }
+            await printFaturaAvulsa(r, _clFa, _veFa, empresa);
+            // Registra a emissão na própria receita (numero_fatura + data_emissao) pra
+            // essa fatura avulsa passar a aparecer na aba Faturas — sem isso nada era
+            // persistido e a fatura gerada "sumia" (bug reportado pelo usuário).
             if (!r.numero_fatura) {
+              var _numFaAv = proximoNumeroFatura(receitas);
+              var _hjFaAv = _brNow().toISOString().slice(0, 10);
+              var _pFaAv = { numero_fatura: _numFaAv, data_emissao: _hjFaAv };
+              if (r.status === "previsto") _pFaAv.status = "emitida";
               try {
                 var _updFaAv = await db.patch("receitas", r.id, _pFaAv);
-                setReceitas(function(p){ return p.map(function(x){ return x.id === r.id ? Object.assign({}, x, _pFaAv, _updFaAv || {}) : x; }); });
-                toast(_numFaAv + " emitida!");
-              } catch(e) {
-                if (e && e.conflito && e.registroAtual) {
-                  var _raFa = e.registroAtual;
-                  setReceitas(function(p){ return p.map(function(x){ return x.id === _raFa.id ? _raFa : x; }); });
-                  toast("Essa fatura já tinha sido emitida em outro dispositivo — tela atualizada.");
-                } else {
-                  console.error("Falha ao registrar emissão da fatura avulsa:", e);
-                  toast("A fatura abriu, mas não foi registrada: " + (e && e.message || "falha desconhecida"));
-                }
-              }
+                setReceitas(function(p){ return p.map(function(x){ return x.id === r.id ? Object.assign({}, x, _updFaAv) : x; }); });
+              } catch(e) { console.warn("Falha ao registrar emissão da fatura avulsa:", e); }
             }
-            if (_pdfFa) { try { await _pdfFa; } catch(e) {} }
           } : null;
 
           return React.createElement(SwipeRow, { key: r.id,
@@ -59219,22 +59205,13 @@ function PedagiosPainel({ veiculos, clientes, contratos, receitas, mesRef, setRe
   function proxMes(k) { var y = +k.slice(0, 4), mo = +k.slice(5, 7) + 1; if (mo > 12) { mo = 1; y++; } return y + "-" + (mo < 10 ? "0" : "") + mo; }
   function carregaPara(p, m) { var o = String(p.data).slice(0, 7); return pendCli(p) && /^\d{4}-\d{2}$/.test(m) && /^\d{4}-\d{2}$/.test(o) && m > o && m <= _mesHoje; }
   function soCarregado(p) { return mes !== "todos" && mesesDe(p).indexOf(mes) < 0 && carregaPara(p, mes); }
-  /* [pedagios-migra-mes] (8/12) Pedágio pendente de mês anterior MIGRA para o mês atual: some dos meses passados e aparece só no mês atual
-     (e no mês do vencimento da cobrança, se for futuro). Sai da migração quando é quitado (cliente e locadora). A data da passagem não muda.
-     Para voltar ao antigo (repetir em todos os meses até hoje): troque migraP(p) por false em meses/visivelEm. */
-  function migraP(p) { var o = String(p.data).slice(0, 7); return pendCli(p) && /^\d{4}-\d{2}$/.test(o) && o < _mesHoje; }
-  function visivelEm(p, m) {
-    if (m === "todos") return true;
-    if (migraP(p)) return m === _mesHoje || (m > _mesHoje && mesesDe(p).indexOf(m) >= 0);
-    return mesesDe(p).indexOf(m) >= 0;
-  }
   var meses = Object.keys(lista.reduce(function (m, p) {
-    var mig = migraP(p);
-    mesesDe(p).forEach(function (k) { if (/^\d{4}-\d{2}$/.test(k) && (!mig || k > _mesHoje)) m[k] = 1; });
-    if (mig) m[_mesHoje] = 1;
+    mesesDe(p).forEach(function (k) { if (/^\d{4}-\d{2}$/.test(k)) m[k] = 1; });
+    var o = String(p.data).slice(0, 7);
+    if (pendCli(p) && /^\d{4}-\d{2}$/.test(o)) { for (var k = proxMes(o), n = 0; k <= _mesHoje && n < 60; k = proxMes(k), n++) m[k] = 1; }
     return m;
   }, {})).sort().reverse();
-  var vis = lista.filter(function (p) { return visivelEm(p, mes); });
+  var vis = lista.filter(function (p) { return mes === "todos" || mesesDe(p).indexOf(mes) >= 0 || carregaPara(p, mes); });
   function soma(st) { return vis.filter(function (p) { return p.status === st; }).reduce(function (s, p) { return s + Number(p.valor || 0); }, 0); }
   function qtd(st) { return vis.filter(function (p) { return p.status === st; }).length; }
   function agrupar(itens, kf, rf) {
@@ -67102,6 +67079,44 @@ html body:is(.dark,.dim,.indigo,.midnight,.onix) .agk2-ev-ghost{
   background:var(--c-card) !important;
 }
 </style>
+<style id="previa-visual">
+/* [previa-visual] (25/12) Teste de 3 acabamentos. REVERSÃO: apague o style e o script "previa-visual". */
+html[data-previa="a"] body:not(#_):not(#_) .ag-dash-panel,html[data-previa="a"] body:not(#_):not(#_) .lg-banner-pill,html[data-previa="a"] body:not(#_):not(#_) .ag-kpi-card,html[data-previa="a"] body:not(#_):not(#_) .agk2-ev-card{border-radius:22px!important;box-shadow:none!important}
+html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-panel,html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .lg-banner-pill,html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-kpi-card{background:#fff!important;border-color:transparent!important}
+html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-gold-header,html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-monthly-header,html[data-previa="a"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-day-col-head{background:linear-gradient(#f3f3f0,#e9e9e5)!important;border-bottom:1px solid #b9a371!important;box-shadow:none!important}
+html[data-previa="a"] body:not(#_):not(#_) .agk2-ev-card::before{filter:none!important}
+html[data-previa="b"] body:not(#_):not(#_) .ag-dash-panel,html[data-previa="b"] body:not(#_):not(#_) .lg-banner-pill,html[data-previa="b"] body:not(#_):not(#_) .ag-kpi-card,html[data-previa="b"] body:not(#_):not(#_) .agk2-ev-card{border-radius:28px!important;box-shadow:0 4px 18px rgba(0,0,0,.06)!important}
+html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-panel,html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .lg-banner-pill,html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-kpi-card{background:#fff!important;border-color:transparent!important}
+html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-gold-header,html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-monthly-header,html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-day-col-head{background:#fff!important;border-bottom:1px solid #e4dac0!important;box-shadow:none!important}
+html[data-previa="b"] body:not(#_):not(#_) .agk2-ev-card::before{filter:saturate(.6) brightness(1.12)!important}
+html[data-previa="b"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix){background:linear-gradient(#f6eedc,#f2f2f7 340px) #f2f2f7!important}
+html[data-previa="c"] body:not(#_):not(#_) .ag-dash-panel,html[data-previa="c"] body:not(#_):not(#_) .lg-banner-pill,html[data-previa="c"] body:not(#_):not(#_) .ag-kpi-card,html[data-previa="c"] body:not(#_):not(#_) .agk2-ev-card{border-radius:18px!important;box-shadow:0 0 0 1px rgba(120,120,128,.18)!important}
+html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-panel,html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .lg-banner-pill,html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-kpi-card{background:#fff!important;border-color:transparent!important}
+html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-gold-header,html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .ag-dash-monthly-header,html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix) .agk2-day-col-head{background:#fafafa!important;border-bottom:1px solid #ececf0!important;box-shadow:none!important}
+html[data-previa="c"] body:not(#_):not(#_) .agk2-ev-card::before{filter:grayscale(.7) opacity(.7)!important}
+html[data-previa="c"] body:not(#_):not(#_):not(.dark):not(.dim):not(.indigo):not(.midnight):not(.onix){background:#fff!important}
+#previa-btn{position:fixed;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 92px);z-index:2147483000;height:40px;padding:0 14px;border-radius:20px;border:1px solid #d8cba6;background:#fff;color:#1c1c1e;font:700 13px -apple-system,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+@media print{#previa-btn{display:none}}
+</style>
+<script id="previa-visual-js">
+(function(){
+  var ops=['','a','b','c'], nomes={'':'Atual',a:'A · Limpo',b:'B · Saúde',c:'C · Minimalista'}, atual='';
+  try{ atual=localStorage.getItem('ag_previa_visual')||''; }catch(e){}
+  if(ops.indexOf(atual)<0) atual='';
+  var btn=document.createElement('button'); btn.id='previa-btn'; btn.type='button';
+  function aplicar(){
+    if(atual) document.documentElement.setAttribute('data-previa',atual);
+    else document.documentElement.removeAttribute('data-previa');
+    btn.textContent='Visual: '+nomes[atual];
+  }
+  btn.addEventListener('click',function(){
+    atual=ops[(ops.indexOf(atual)+1)%ops.length];
+    try{ localStorage.setItem('ag_previa_visual',atual); }catch(e){}
+    aplicar();
+  });
+  aplicar(); document.body.appendChild(btn);
+})();
+</script>
 </body>
 <style id="agenda-filtro-sem-fundo">
 

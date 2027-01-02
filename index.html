@@ -19002,7 +19002,7 @@ function _agVerSetMany(t, rows) {
 }
 
 /* Filtro de linhas vivas, quando o banco suporta soft delete. */
-function _agFiltroVivos() { return _agCap.softDelete ? "&deleted_at=is.null" : ""; }
+function _agFiltroVivos(t) { return (t === "lembretes" || _agCap.softDelete) ? "&deleted_at=is.null" : ""; }
 
 /* Extrai a mensagem legível de um corpo de erro do PostgREST. */
 function _agMsgHttp(txt) {
@@ -19432,7 +19432,7 @@ const db = {
   async get(t, q) {
     var tentar = async function(comFiltro) {
       return _agFetchAuth(
-        SB_URL + "/rest/v1/" + t + "?order=id.desc" + (comFiltro ? _agFiltroVivos() : "") + (q ? "&" + q : ""),
+        SB_URL + "/rest/v1/" + t + "?order=id.desc" + (comFiltro ? _agFiltroVivos(t) : "") + (q ? "&" + q : ""),
         { headers: HDR }, 20000);
     };
     try {
@@ -19441,7 +19441,7 @@ const db = {
       // resposta 42703 desliga o flag e todas as outras, que já tinham saído com
       // o filtro, cairiam no `else` e devolveriam lista vazia — o app abria sem
       // dado nenhum num banco que só não tinha rodado o SQL ainda.
-      var enviouFiltro = !!_agFiltroVivos();
+      var enviouFiltro = !!_agFiltroVivos(t);
       var r = await tentar(true);
       if (!r.ok) {
         var txt = await r.text().catch(function(){ return ""; });
@@ -19475,7 +19475,7 @@ const db = {
     var usarFiltro = !(opts && opts.incluirExcluidos);
     try {
       while (true) {
-        var filtro = usarFiltro ? _agFiltroVivos() : "";
+        var filtro = usarFiltro ? _agFiltroVivos(t) : "";
         var url = SB_URL + "/rest/v1/" + t + "?order=id.asc&limit=" + PAGE + "&offset=" + offset +
                   filtro + sel + extra;
         var r = await _agFetchAuth(url, { headers: HDR }, 30000);
@@ -55908,14 +55908,14 @@ function buildAgendaEventos(ctx) {
   // única ação possível é "Marcar como resolvido" (ou adiar), igual a CNH,
   // documento de veículo etc. (ver `semAcao` em _agk2ModalAcao).
   lembretes.forEach(function(l) {
-    // Lembretes concluídos na Estilo Agenda permanecem no histórico da Agenda,
-    // mas não devem voltar a aparecer como pendência no AutoGest Pro.
+    // Eventos e lembretes usam a mesma tabela, mas preservam seu tipo original.
     if (l.concluido_em || !l.data) return;
+    var ehEvento = l.tipo === "evento";
     eventos.push({
-      data: l.data, tipo: "lembrete",
-      cor: l.data < hoje ? "#FF3B30" : "#FFCC00",
-      emoji: "🔔",
-      titulo: "Lembrete · " + (l.texto||"--") + (l.hora ? " · " + l.hora : ""),
+      data: l.data, tipo: ehEvento ? "evento" : "lembrete",
+      cor: ehEvento ? "#007AFF" : (l.data < hoje ? "#FF3B30" : "#FFCC00"),
+      emoji: ehEvento ? "◷" : "🔔",
+      titulo: (ehEvento ? "" : "Lembrete · ") + (l.texto||"--") + (l.hora ? " · " + l.hora : ""),
       sub: [l.hora ? ("⏰ " + l.hora) : "", lembreteRecTexto(l)].filter(Boolean).join(" · "),
       chave: "lembrete|" + l.id,
       recorrente: !!l.recorrencia,
@@ -56988,7 +56988,7 @@ function CalendarioKanban2({ contratos, multas, veiculos, setVeiculos, clientes,
           onConfirmar: function(){ var _e = acaoModal; setAcaoModal(null); _agk2Executar(_e, acaoData, true); },
           onIrPara:    function(){
             var _e = acaoModal; setAcaoModal(null);
-            if (_e && _e.tipo === "lembrete") { setLembEdit((lembretes||[]).find(function(l){ return l.id === _e.id; }) || null); return; } // [lembrete-editar-excluir]
+            if (_e && (_e.tipo === "lembrete" || _e.tipo === "evento")) { setLembEdit((lembretes||[]).find(function(l){ return l.id === _e.id; }) || null); return; } // [lembrete-editar-excluir]
             _agk2Executar(_e, null, false);
           },
           onExcluir:   function(){
@@ -57032,7 +57032,7 @@ function CalendarioKanban2({ contratos, multas, veiculos, setVeiculos, clientes,
        tempo real (WebSocket) pras outras abas/instalações na hora — nada de
        esperar o ciclo de polling, e sem o risco de a "chave" ainda apontar
        pro id temporário de uma criação otimista em voo. */
-    if (ev.tipo === "lembrete") {
+    if (ev.tipo === "lembrete" || ev.tipo === "evento") {
       var _atual = (lembretes||[]).find(function(l){ return l.id === ev.id; });
       if (reg.resolvido) {
         lembreteConcluirOuAvancar(_atual, ev.id, setLembretes); // [lembrete-recorrente]
@@ -57181,7 +57181,7 @@ function _agk2ModalAcao(o) {
      pneus, reserva…): não há baixa a fazer, então a ação principal vira
      "dar por resolvido". */
   var semAcao = !ev.acao;
-  var ehLembrete = ev.tipo === "lembrete"; // [lembrete-editar-excluir] Editar / Excluir / Concluir
+  var ehLembrete = ev.tipo === "lembrete" || ev.tipo === "evento"; // [lembrete-editar-excluir] Editar / Excluir / Concluir
   /* Cartão sem dinheiro a quitar por trás — o "resolvido" só cala o
      lembrete, não some com nenhuma pendência financeira. Nos cartões de
      baixa/renovação esse botão não existe, de propósito. */
@@ -57362,7 +57362,7 @@ function Calendario({ contratos, multas, veiculos, clientes, contas, despesas, r
     lembreteConcluirOuAvancar(atual, ev.id, setLembretes); // [lembrete-recorrente]
   }
   function abrirEvento(ev) {
-    if (ev.tipo === "lembrete") setAcaoLembrete(ev);
+    if (ev.tipo === "lembrete" || ev.tipo === "evento") setAcaoLembrete(ev);
     // acao:"editar" — mesma regra do cartão da Agenda do Dashboard: abrir o
     // formulário do lançamento, não só "destacar" um item que pode nem estar
     // visível (era o toque que não fazia nada).

@@ -4,6 +4,8 @@ create table if not exists despesas (id bigserial primary key, descricao text, c
 create table if not exists receitas (id bigserial primary key, descricao text, categoria text, valor numeric, data date, forma_pagamento text, observacoes text);
 create table if not exists contas (id bigserial primary key, descricao text, categoria text, valor numeric, vencimento date, status text default 'pendente', tipo text default 'pagar', observacoes text);
 create table if not exists orcamento_pessoal (id bigserial primary key, descricao text, categoria text, valor numeric, tipo text default 'despesa', mes text, data date, data_pagamento date, status text default 'previsto', observacoes text, recorrente boolean default false, prazo_recorrencia integer, recorrencia_origem_id bigint, forma_pagamento text);
+alter table orcamento_pessoal add column if not exists updated_at timestamptz not null default now();
+alter table orcamento_pessoal add column if not exists deleted_at timestamptz;
 alter table clientes add column if not exists bloqueado boolean default false;
 alter table veiculos add column if not exists venc_ipva date;
 alter table veiculos add column if not exists venc_seguro date;

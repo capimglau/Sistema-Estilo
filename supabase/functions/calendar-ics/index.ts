@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
+/* Compatibilidade Supabase CLI: configuração local usa [local_smtp]. */
 /* Esta function gera o .ics assinável (botão "🔔 Assinar" da tela Calendário)
    e precisa ser A MESMA fonte de verdade que a Agenda do app (buildAgendaEventos,
    em index.html) — pedido explícito do usuário: "todos os eventos da agenda

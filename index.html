@@ -55908,7 +55908,9 @@ function buildAgendaEventos(ctx) {
   // única ação possível é "Marcar como resolvido" (ou adiar), igual a CNH,
   // documento de veículo etc. (ver `semAcao` em _agk2ModalAcao).
   lembretes.forEach(function(l) {
-    if (!l.data) return;
+    // Lembretes concluídos na Estilo Agenda permanecem no histórico da Agenda,
+    // mas não devem voltar a aparecer como pendência no AutoGest Pro.
+    if (l.concluido_em || !l.data) return;
     eventos.push({
       data: l.data, tipo: "lembrete",
       cor: l.data < hoje ? "#FF3B30" : "#FFCC00",
@@ -61731,35 +61733,19 @@ function lembreteConcluirOuAvancar(atual, id, setLembretes) {
   _lembreteApagar(atual, id, setLembretes, "Lembrete concluído");
 }
 // Apaga a linha (a série inteira, se for recorrente) — sempre com "Desfazer".
-async function _lembreteApagar(atual, id, setLembretes, msg) {
-  // A exclusão só sai do estado local DEPOIS da confirmação do Supabase.
-  // Antes, a tela escondia o lembrete imediatamente e ignorava a falha da
-  // gravação; ao sincronizar novamente, a linha reaparecia como se nada
-  // tivesse acontecido. O retorno de db.del confirma a linha efetivamente
-  // marcada como excluída (deleted_at).
-  try {
-    var removido = await db.del("lembretes", id);
-    if (!removido || !removido.deleted_at) {
-      throw new Error("O banco não confirmou a exclusão do lembrete.");
-    }
-    setLembretes(function(p){ return p.filter(function(l){ return String(l.id) !== String(id); }); });
-    if (window._agSyncAgora) window._agSyncAgora();
-    if (window._agUndo && atual) {
-      window._agUndo(msg, function(){
-        var back = { texto: atual.texto, data: atual.data };
-        if (atual.hora) back.hora = atual.hora;
-        if (atual.recorrencia) { back.recorrencia = atual.recorrencia; back.recorrencia_ate = atual.recorrencia_ate || null; }
-        db.post("lembretes", back).then(function(nova){
-          if (nova) setLembretes(function(p){ return [nova].concat(p.filter(function(l){ return String(l.id) !== String(atual.id); })); });
-          if (window._agSyncAgora) window._agSyncAgora();
-        }).catch(function(e){ console.warn("restaurar lembrete", e); alert("Não foi possível restaurar o lembrete: " + (e.message || e)); });
-      });
-    }
-    return true;
-  } catch(e) {
-    console.error("apagar lembrete", e);
-    alert("Não foi possível excluir o lembrete. Ele foi mantido na agenda. " + (e.message || "Verifique a conexão e as permissões."));
-    return false;
+function _lembreteApagar(atual, id, setLembretes, msg) {
+  setLembretes(function(p){ return p.filter(function(l){ return l.id !== id; }); });
+  db.del("lembretes", id).catch(function(e){ console.warn("apagar lembrete", e); });
+  if (window._agUndo && atual) {
+    window._agUndo(msg, function(){
+      var back = { texto: atual.texto, data: atual.data };
+      if (atual.hora) back.hora = atual.hora;
+      if (atual.recorrencia) { back.recorrencia = atual.recorrencia; back.recorrencia_ate = atual.recorrencia_ate || null; }
+      setLembretes(function(p){ return [atual].concat(p); });
+      db.post("lembretes", back).then(function(nova){
+        if (nova && nova.id) setLembretes(function(p){ return p.map(function(l){ return l.id === atual.id ? nova : l; }); });
+      }).catch(function(e){ console.warn(e); });
+    });
   }
 }
 // [lembrete-editar-excluir] Excluir pelo cartão da Agenda.

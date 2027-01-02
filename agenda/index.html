@@ -58,6 +58,12 @@ dialog{border:0;border-radius:24px;padding:22px;width:min(90vw,340px);background
 .ghead{padding:16px 16px 16px 22px;cursor:pointer}.right{display:flex;align-items:center;gap:10px}.amount{color:#b52318}.amount small,.value small{font-size:.75em;opacity:.65}
 .event{min-height:96px}.side{display:flex;flex-direction:column;align-items:flex-end;gap:6px}.value.in{color:#3a9e6e}.late,.more{border:0;border-radius:20px;padding:4px 10px;font-size:13px;font-weight:700;background:#fddfdd;color:#a8322a}.more{background:#222;color:#fff}.group{margin-bottom:28px}
 #today{display:grid;grid-template-columns:1fr 1fr;gap:1px;border-radius:24px;overflow:hidden}#today div{background:var(--card);padding:14px 18px;font-size:13px;text-transform:uppercase;color:var(--muted);font-weight:700}#today b{display:block;font-size:20px;color:var(--ink)}
+button,select,input{font-family:inherit}
+.forecast{display:none}
+.top{padding:calc(env(safe-area-inset-top) + 10px) 22px 14px;border-radius:0 0 22px 22px}.top-title{font-size:11px}.weather-line{margin-top:2px;flex-wrap:wrap;gap:2px 8px;font-size:12px}.weather-line span:first-child{font-size:20px}
+.weeknav{margin-top:8px;font-size:14px}.weeknav button{width:28px;height:28px;background:transparent;color:var(--muted)}
+.week-strip{min-height:0;margin:2px 0}.week-day{min-height:46px;border-radius:12px;gap:1px}.week-day .dow{font-size:9px}.week-day .num{font-size:15px}.week-day .mark{width:4px;height:4px}.toolbar{margin:8px 0}
+.floating-actions{position:absolute;top:calc(env(safe-area-inset-top) + 12px);bottom:auto;right:16px;flex-direction:row;z-index:5}.float-btn{width:34px;height:34px;font-size:18px}
 </style>
 </head>
 <body>
@@ -77,6 +83,1001 @@ dialog{border:0;border-radius:24px;padding:22px;width:min(90vw,340px);background
 <dialog id="login"><form method="dialog"><b>Entrar no Sistema Estilo</b><input id="email" type="email" placeholder="E-mail" autocomplete="username"><input id="pass" type="password" placeholder="Senha" autocomplete="current-password"><button class="filter" value="ok">Entrar</button> <button class="filter" value="no">Cancelar</button></form></dialog>
 <nav class="dock"><button class="tab active" data-panel="calendarPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5"/></svg>Calendário</button><button class="tab" data-panel="notesPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/></svg>Notas</button><button class="tab" data-panel="tasksPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l2 2 3-4M12 7h8M4 16l2 2 3-4M12 16h8"/></svg>Tarefas</button><button class="tab" data-panel="planPanel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Planejar</button></nav>
 <script>
+/* Regras da Agenda copiadas do Sistema Estilo */
+function fmtBRL(v) { if (v === null || v === undefined || v === "") return "--"; var fixed = Math.abs(parseFloat(v || 0)).toFixed(2); var p = fixed.split("."); return (parseFloat(v || 0) < 0 ? "-" : "") + "R$ " + parseInt(p[0], 10).toLocaleString("pt-BR") + "," + p[1]; }
+function faturaContratoEmitida(refKey, receitas) {
+  return (receitas || []).some(function(r) {
+    return r.ref_fatura === refKey && (r.status === "emitida" || r.status === "recebido" || r.status === "parcial" || r.status === "isento" || !!r.numero_fatura || !!r.data_emissao);
+  });
+}
+function faturaEmissaoDataISO(c) {
+  if (!c || !c.previsao_pagamento) return "";
+  var d = new Date(c.previsao_pagamento + "T12:00:00");
+  d.setDate(d.getDate() - 20);
+  return d.toISOString().split("T")[0];
+}
+function faturaEmissaoChave(c) {
+  var dt = faturaEmissaoDataISO(c);
+  return (c && c.id != null && dt) ? ("emissao|" + c.id + "|" + dt) : "";
+}
+function faturasAvulsasAEmitir(receitas, contratos) {
+  var base = (contratos || []).filter(function(c) {
+    return c.status !== "cancelado" && c.status_pagamento !== "isento" && !!c.previsao_pagamento;
+  });
+  return (receitas || []).filter(function(r) {
+    if (r.ref_fatura) return false;
+    if (r.status === "cancelado" || r.status === "cancelada") return false;
+    if (!(parseFloat(r.valor || 0) > 0.005)) return false;
+    if (r.numero_fatura || r.data_emissao) return false; // já emitida
+    if (r.recorrente) return false;                      // modelo de recorrente é régua, não lançamento
+    if (r.status === "recebido" || r.status === "pago" || r.status === "isento") return false;
+    var venc = faturaAvulsaVencISO(r);
+    if (!venc) return false;
+    // mesma cobrança de um contrato/ciclo não é um segundo boleto ([boletos-sem-duplicidade])
+    var cliId = r.cliente_id || null;
+    return !base.some(function(c) {
+      var cv = String(c.previsao_pagamento || "").slice(0, 10);
+      if (r.contrato_id && String(r.contrato_id) === String(c.id) && venc === cv) return true;
+      if (!cliId || String(cliId) !== String(c.cliente_id)) return false;
+      if (venc !== cv) return false;
+      if (Math.abs(Number(r.valor || 0) - Number(c.valor_total || 0)) > 0.009) return false;
+      if (r.veiculo_id && c.veiculo_id && String(r.veiculo_id) !== String(c.veiculo_id)) return false;
+      return true;
+    });
+  });
+}
+function faturaAvulsaVencISO(r) {
+  return r ? String(r.data_vencimento || r.data || "").slice(0, 10) : "";
+}
+function faturaAvulsaEmissaoDataISO(r) {
+  var v = faturaAvulsaVencISO(r);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return "";
+  var d = new Date(v + "T12:00:00");
+  d.setDate(d.getDate() - 20);
+  return d.toISOString().split("T")[0];
+}
+function faturaAvulsaEmissaoChave(r) {
+  var dt = faturaAvulsaEmissaoDataISO(r);
+  return (r && r.id != null && dt) ? ("emissao|av" + r.id + "|" + dt) : "";
+}
+function fmtComp(d) { if (!d) return ""; return d.slice(5,7) + "/" + d.slice(2,4); }
+function ctSaldoReceber(c) {
+  var t = Math.max(0, parseFloat(c && c.valor_total || 0) || 0);
+  if (!c) return t;
+  if (c.status_pagamento === "pago" || c.status_pagamento === "isento") return 0;
+  // Uma baixa parcial deve abater o que efetivamente entrou mesmo quando
+  // o status ainda não foi atualizado para "parcial".
+  var jaRecebido = Math.max(0, parseFloat(c.valor_pago || 0) || 0);
+  return Math.max(0, t - jaRecebido);
+}
+function _addDiasISO(iso, n) { var x = new Date(iso + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().split("T")[0]; }
+function multaEncerrada(m) {
+  var st = String((m && m.status) || "").toLowerCase();
+  if (st === "cancelada" || st === "cancelado") return true;
+  return m && m.cobrado_cliente === "pago";
+}
+var PIPELINE_MULTA = [
+  { id: "recebida",      emoji: "📥", short: "Recebida",    label: "Multa Recebida",      cor: "#4a6f8a" },
+  { id: "dsv_enviado",   emoji: "📤", short: "Notif.Env.", label: "Notificação Enviada ao Cliente", cor: "#8a6b8f" },
+  { id: "dsv_assinado",  emoji: "✍️", short: "Assinado",    label: "Condutor Assinou",    cor: "#8a6b8f" },
+  { id: "orgao_notif",   emoji: "🏛️", short: "Notif.Órgão", label: "Órgão Notificado",    cor: "#5a8a63" },
+  { id: "boleto_solic",  emoji: "📋", short: "Bol.Solic.",  label: "Boleto Solicitado",   cor: "#c08a4a" },
+  { id: "boleto_rec",    emoji: "💳", short: "Bol.Receb.",  label: "Boleto Recebido",     cor: "#c08a4a" },
+  { id: "pago_orgao",    emoji: "💰", short: "Pago Órgão",  label: "Pago ao Órgão",       cor: "#5a8a63" },
+  { id: "cobrado_cli",   emoji: "📬", short: "Cob.Cliente", label: "Cobrado ao Cliente",  cor: "#4a6f8a" },
+  { id: "encerrada",     emoji: "✅", short: "Encerrada",   label: "Encerrada",           cor: "#5a8a63" }];
+function getEffectivePipeline(m) {
+  // Quando cliente recusou assinar, a linha do tempo substitui passos 2 e 3
+  // (Assinado e Órgão Notificado) por um único passo de recusa
+  if (m.status_notificacao === "nao_notificado") {
+    return [
+      { id: "recebida",      emoji: "📥", short: "Recebida",    label: "Multa Recebida",                cor: "#4a6f8a" },
+      { id: "dsv_enviado",   emoji: "📤", short: "Notif.Env.",  label: "Notificação Enviada ao Cliente", cor: "#8a6b8f" },
+      { id: "recusou",       emoji: "🚫", short: "Recusou",     label: "Cliente Recusou Assinar",        cor: "#c08a4a" },
+      { id: "boleto_solic",  emoji: "📋", short: "Bol.Solic.",  label: "Boleto Solicitado",              cor: "#c08a4a" },
+      { id: "boleto_rec",    emoji: "💳", short: "Bol.Receb.",  label: "Boleto Recebido",                cor: "#c08a4a" },
+      { id: "pago_orgao",    emoji: "💰", short: "Pago Órgão", label: "Pago ao Órgão",                  cor: "#5a8a63" },
+      { id: "cobrado_cli",   emoji: "📬", short: "Cob.Cliente", label: "Cobrado ao Cliente",             cor: "#4a6f8a" },
+      { id: "encerrada",     emoji: "✅", short: "Encerrada",   label: "Encerrada",                     cor: "#5a8a63" }];
+  }
+  return PIPELINE_MULTA;
+}
+function getPipelineStep(m) {
+  if (m.cobrado_cliente === "pago")                                                                          return 8;
+  if (m.cobrado_cliente === "pendente")                                                                       return 7;
+  if (m.status === "pago")                                                                                    return 6;
+  if (m.boleto_orgao_recebido)                                                                                return 5;
+  if (m.boleto_orgao_solicitado)                                                                              return 4;
+  if (m.status_notificacao === "notificado" || m.status_notificacao === "nao_localizou" || m.status_notificacao === "nao_notificado")  return 3;
+  if (m.dsv_assinado_em)                                                                                      return 2;
+  // Notificação enviada: qualquer evidência — token, status_notificacao, OU data_notificacao preenchida
+  if (m.token_dsv || m.status_notificacao === "enviada" || m.status_notificacao === "aguardando" || (m.data_notificacao && m.data_notificacao.length > 0)) return 1;
+  return 0;
+}
+function getEffectivePipelineStep(m) {
+  // Retorna o índice correto no pipeline efetivo
+  if (m.status_notificacao === "nao_notificado") {
+    // Pipeline recusou: 0=recebida,1=enviada,2=recusou,3=boleto_solic,4=boleto_rec,5=pago,6=cobrado,7=encerrada
+    if (m.cobrado_cliente === "pago")    return 7;
+    if (m.cobrado_cliente === "pendente") return 6;
+    if (m.status === "pago")              return 5;
+    if (m.boleto_orgao_recebido)          return 4;
+    if (m.boleto_orgao_solicitado)        return 3;
+    return 2; // recusou — etapa atual é "recusou"
+  }
+  return getPipelineStep(m);
+}
+var _RESP_ETAPA_MULTA = {
+  recebida:     { resp: "voce",    acao: "Enviar notificação ao condutor", prazo: "indicacao" },
+  dsv_enviado:  { resp: "cliente", acao: "Aguardando o cliente assinar",   prazo: "indicacao" },
+  dsv_assinado: { resp: "voce",    acao: "Notificar o órgão",              prazo: "indicacao" },
+  recusou:      { resp: "voce",    acao: "Recusou assinar — solicitar boleto", prazo: "vencimento" },
+  orgao_notif:  { resp: "voce",    acao: "Solicitar o boleto",             prazo: "vencimento" },
+  /* [multa-cobranca-venc] Cada espera tem o SEU prazo. Estas duas etapas
+     usavam `vencimento` — o prazo de pagar o ÓRGÃO — como se fosse o prazo
+     delas. Na etapa "cobrado_cli" isso é o erro que a regra proíbe em letras
+     maiúsculas: o órgão já foi pago ali, e quem deve agora é o cliente, com
+     boleto e vencimento próprios. Efeito do bug: o boleto do cliente vencia
+     e nada em lugar nenhum dizia isso (relato: "coloquei que os dois boletos
+     venceram 7/9 e não aparece como vencido na agenda"). */
+  boleto_solic: { resp: "orgao",   acao: "Aguardando o boleto do órgão",   prazo: "boleto_orgao" },
+  boleto_rec:   { resp: "voce",    acao: "Pagar o órgão",                  prazo: "vencimento" },
+  pago_orgao:   { resp: "voce",    acao: "Cobrar do cliente",              prazo: null },
+  cobrado_cli:  { resp: "cliente", acao: "Aguardando o cliente pagar",     prazo: "cobranca" },
+};
+function multaCobrancaVenc(m) { return m ? String(m.vencimento_cobranca_cliente || "").slice(0, 10) : ""; }
+function situacaoMulta(m) {
+  if (!m || multaEncerrada(m)) return null;
+  var pipe = getEffectivePipeline(m);
+  var idx = Math.min(getEffectivePipelineStep(m), pipe.length - 1);
+  var etapa = pipe[idx] || pipe[0];
+  var regra = _RESP_ETAPA_MULTA[etapa.id];
+  if (!regra) return null; // encerrada
+  /* Retaguarda em `m.vencimento` nos dois prazos novos: cobrança registrada
+     antes de sql/13 e sql/14 não tem campo próprio, e sem isso a etapa
+     ficaria SEM prazo nenhum — pior do que o prazo errado que havia antes. */
+  var prazo = regra.prazo === "indicacao"    ? (m.prazo_notificacao_orgao || m.vencimento || null)
+            : regra.prazo === "cobranca"     ? (multaCobrancaVenc(m) || m.vencimento || null)
+            : regra.prazo === "boleto_orgao" ? (m.prazo_boleto_orgao || m.vencimento || null)
+            : regra.prazo === "vencimento"   ? (m.vencimento || null)
+            : null;
+  return { etapa: etapa.id, etapaLabel: etapa.label, emoji: etapa.emoji,
+           resp: regra.resp, acao: regra.acao, prazo: prazo };
+}
+function numCt(id) { return String(id); }
+function indicacaoCondutorResolvida(m) {
+  var sn = m && m.status_notificacao;
+  return sn === "notificado" || sn === "nao_notificado" || sn === "nao_localizou";
+}
+var KM_PNEUS_ALERTA = 3000;
+function statusPneus(v) {
+  var troca = parseFloat(v && v.pneus_km_troca);
+  if (!v || v.pneus_km_troca == null || isNaN(troca)) return null;
+  var vida = parseFloat(v.pneus_vida_util_km || 0) || 40000;
+  var atual = parseFloat(v.km_atual || 0);
+  var rodado = atual - troca;
+  var restante = vida - rodado;
+  return {
+    vida: vida, rodado: rodado, restante: restante,
+    vencido: restante <= 0,
+    proximo: restante > 0 && restante <= KM_PNEUS_ALERTA
+  };
+}
+var KM_REVISAO_ALERTA = 1000;
+function statusRevisaoKm(v) {
+  var meta = parseFloat(v && v.km_revisao_proxima || 0);
+  if (!meta) return null;
+  var atual = parseFloat(v.km_atual || 0);
+  var falta = meta - atual;
+  return {
+    meta: meta,
+    atual: atual,
+    falta: falta,
+    vencida: falta <= 0,
+    proxima: falta > 0 && falta <= KM_REVISAO_ALERTA
+  };
+}
+function despesaDoMes(d, mes) {
+  if (!d || !mes) return false;
+  /* [previsto-liquidado] Linha-filha de recorrente (a parcela de um mês
+     específico): enquanto está em aberto pesa no mês da parcela; depois de
+     paga, pesa no mês em que o dinheiro saiu. Ficava presa no mês da parcela
+     e ignorava a `data_pagamento` — a única coisa do app que ainda contrariava
+     a regra.
+     Quem decide é o usuário, pelo campo: *"se uma parcela é de março e eu
+     quiser que ela seja baixada em março, eu coloco na data de pagamento a
+     data de março"*. A data do efetivo pagamento é a competência. */
+  if (d.recorrencia_origem_id) return String(d.data_pagamento || d.data || "").slice(0, 7) === mes;
+  // Avulsa: paga → aparece somente no mês do pagamento; pendente → somente no mês da data
+  if (!d.recorrente) {
+    if (d.data_pagamento) return d.data_pagamento.slice(0, 7) === mes;
+    return (d.data || "").slice(0, 7) === mes;
+  }
+  var dataMes = (d.data || "").slice(0, 7);
+  if (dataMes === mes) return true;
+  if (dataMes && dataMes < mes) {
+    if (d.prazo_recorrencia) {
+      var ini = new Date(dataMes + "-01"), fim = new Date(mes + "-01");
+      var diff = (fim.getFullYear() - ini.getFullYear()) * 12 + (fim.getMonth() - ini.getMonth());
+      if (diff > parseInt(d.prazo_recorrencia)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+function resolverDespesasDoMes(despesas, mes) {
+  /* [previsto-liquidado] DUAS chaves diferentes para a mesma linha-filha, e é
+     de propósito:
+
+     - `filhasDoMes` (que esconde o template) continua pela `data` da filha, ou
+       seja, pelo MÊS DA PARCELA. A parcela de março já foi resolvida; se o
+       template voltasse a aparecer ali, a mesma despesa ficaria duas vezes na
+       tela — prevista em março e paga em setembro. É o bug que `[baixa-unica]`
+       descreve.
+     - a ENTRADA da filha no resultado vai por `despesaDoMes`, que segue a
+       `data_pagamento` — a parcela de março paga em setembro conta em
+       setembro.
+
+     Resultado: março fica sem nada (não houve caixa em março, e a pendência
+     já foi resolvida) e setembro mostra a despesa paga, uma vez só. */
+  var filhasDoMes = despesas.filter(function(d){ return d.recorrencia_origem_id && (d.data||"").slice(0,7) === mes; });
+  var idsComFilha = new Set(filhasDoMes.map(function(d){ return String(d.recorrencia_origem_id); }));
+  var resultado = [];
+  despesas.forEach(function(d) {
+    if (!despesaDoMes(d, mes)) return;
+    if (d.recorrente && idsComFilha.has(String(d.id))) return; // oculta pai quando filha existe
+    if (d.recorrente && (d.data||"").slice(0,7) !== mes) {
+      var dia = (d.data||"").slice(8,10);
+      var pagouEsteMes = d.data_pagamento && d.data_pagamento.slice(0,7) === mes;
+      /* A projeção conserva a identidade do template, mas traz data e baixa
+         PRÓPRIAS do mês consultado. O gráfico não deve reler datas antigas
+         do template: isso fazia novembro mostrar só uma despesa. */
+      var limite = new Date(Number(mes.slice(0,4)), Number(mes.slice(5,7)), 0).getDate();
+      var diaValido = String(Math.min(Math.max(parseInt(dia,10)||1,1), limite)).padStart(2,'0');
+      resultado.push(Object.assign({}, d, { status: pagouEsteMes ? d.status : "previsto", data_pagamento: pagouEsteMes ? d.data_pagamento : null, data: mes + "-" + diaValido, _projetado: true }));
+    } else {
+      resultado.push(d);
+    }
+  });
+  return resultado;
+}
+function agManutencaoDaDespesa(d, manutencoes) {
+  if (!d) return null;
+  if (d.manutencao_id != null && d.manutencao_id !== '')
+    return (manutencoes||[]).find(function(m){return String(m.id)===String(d.manutencao_id);}) || null;
+  if (String(d.categoria||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim() !== 'manutencao' || !d.veiculo_id) return null;
+  var normalizar = function(v){ return String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/^manutencao:\s*/,'').replace(/\s*[-–—]\s*parcela \d+\/\d+$/,'').trim(); };
+  var nome=normalizar(d.descricao), dt=String(d.data||'').slice(0,10);
+  if (!nome || !dt) return null;
+  var possiveis=(manutencoes||[]).filter(function(m){
+    if (String(m.veiculo_id)!==String(d.veiculo_id)) return false;
+    if (Math.abs(Number(m.custo||0)-Number(d.valor||0))>=0.005) return false;
+    // A manutenção pode usar a data do serviço ou a previsão do pagamento.
+    if (dt!==String(m.data_entrada||'').slice(0,10) && dt!==String(m.data_previsao_pagamento||'').slice(0,10)) return false;
+    var tipo=normalizar(m.tipo), descricao=normalizar(m.descricao);
+    // Lançamentos antigos incluíam a placa no fim do texto da despesa.
+    return nome===tipo || nome===descricao || (tipo && nome.indexOf(tipo+' - ')===0);
+  });
+  return possiveis.length===1 ? possiveis[0] : null;
+}
+function agManutencaoTemDespesa(m, despesas, manutencoes) {
+  return !!m && (despesas||[]).some(function(d){return String(d.manutencao_id||'')===String(m.id) || (agManutencaoDaDespesa(d,manutencoes)||{}).id==m.id;});
+}
+var LEMB_FREQ = { diaria: "Diariamente", semanal: "Semanalmente", mensal: "Mensalmente", anual: "Anualmente" };
+function lembreteDataBR(iso) { var p = String(iso || "").slice(0, 10).split("-"); return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : "--"; }
+function lembreteRecTexto(l) {
+  if (!l || !l.recorrencia || !LEMB_FREQ[l.recorrencia]) return "";
+  return "🔁 " + LEMB_FREQ[l.recorrencia] + (l.recorrencia_ate ? " até " + lembreteDataBR(l.recorrencia_ate) : "");
+}
+var AG_ADIA_LS = "ag_agenda_adiamentos";
+function _agAdiaLerLocal() {
+  try { return JSON.parse(localStorage.getItem(AG_ADIA_LS) || "{}") || {}; } catch(e) { return {}; }
+}
+var _agAdiaMapa = null;
+function agAdiaMapa() {
+  if (!_agAdiaMapa) _agAdiaMapa = _agAdiaLerLocal();
+  return _agAdiaMapa;
+}
+function buildAgendaEventos(ctx) {
+  var contratos=ctx.contratos||[], multas=ctx.multas||[], veiculos=ctx.veiculos||[], clientes=ctx.clientes||[],
+      contas=ctx.contas||[], despesas=ctx.despesas||[], receitas=ctx.receitas||[], reservas=ctx.reservas||[],
+      manutencoes=ctx.manutencoes||[], orcItens=ctx.orcItens||[], lembretes=ctx.lembretes||[], hoje=ctx.hoje, ano=ctx.ano, mes=ctx.mes;
+
+  function fmtV(v) { return fmtBRL(v); }
+  /* [AGK2-V2 · campos-estruturados] Além de `titulo`/`sub` (texto pronto, usado
+     pelo calendário da aba Agenda e pelo .ics), todo evento passa a carregar os
+     mesmos dados SEPARADOS, para quem precisa montar outro layout ou somar
+     dinheiro sem depender de reparsear string:
+       quem    → a entidade principal (cliente, placa, descrição)
+       detalhe → o secundário curto (placa, categoria, prazo)
+       valor   → número (ou null quando o evento não é financeiro)
+       fluxo   → "in" / "out" / null, para totalizar entrada e saída por dia
+     Campos ADITIVOS: nada que já consumia titulo/sub precisou mudar. */
+  function numV(v) { var n = parseFloat(v); return isNaN(n) ? null : n; }
+  function fmtD(d) { if (!d) return "--"; var p=d.split("-"); return p[2]+"/"+p[1]+"/"+p[0].slice(2); }
+  // Primeiro + segundo nome do cliente (ex.: "João Pedro Silva Souza" → "João Pedro") —
+  // usado no título do alerta de vencimento no lugar do mês, mais curto e mais fácil de reconhecer.
+  function nome2(cl) { var p=((cl&&cl.nome)||"").trim().split(/\s+/).filter(Boolean); return p.length ? p.slice(0,2).join(" ") : "--"; }
+
+  // Mapa de renovações para label correto (ex: nº 6/2)
+  var calParentMap = {};
+  var _calById = {};
+  contratos.forEach(function(c){ _calById[c.id] = c; });
+  contratos.forEach(function(c){ if (c.renovado_para) calParentMap[c.renovado_para] = c; });
+  contratos.forEach(function(child) {
+    if (calParentMap[child.id] || !child.observacoes) return;
+    var m = child.observacoes.match(/Renova[çc][aã]o (?:autom[aá]tica )?contrato #?(\d+)/i);
+    if (m && _calById[parseInt(m[1])]) calParentMap[child.id] = _calById[parseInt(m[1])];
+  });
+  contratos.forEach(function(child) {
+    if (calParentMap[child.id]) return;
+    var parent = contratos.find(function(p) {
+      return p.id !== child.id && p.data_fim && p.data_fim === child.data_inicio && String(p.cliente_id) === String(child.cliente_id) && String(p.veiculo_id) === String(child.veiculo_id);
+    });
+    if (parent) calParentMap[child.id] = parent;
+  });
+  function calRenLabel(c) {
+    var depth = 0, cur = c;
+    while (calParentMap[cur.id]) { cur = calParentMap[cur.id]; depth++; }
+    if (depth === 0) return "nº " + numCt(c.id);
+    return "nº " + numCt(cur.id) + "/" + (depth + 1);
+  }
+  // usado pelo evento "Venc. Contrato" abaixo (resolvido = já tem contrato de
+  // continuidade) e pela "renovação incompleta" mais adiante — construído uma
+  // vez só, no topo, pra servir os dois.
+  var idsContratosCal = new Set(contratos.map(function(c){ return String(c.id); }));
+
+  var eventos = [];
+
+  // CONTRATOS — vencimento do período. Só aparece enquanto o contrato ainda
+  // está "ativo" (mesmo padrão de despesa paga/receita recebida/multa paga:
+  // uma vez resolvido, some da agenda em vez de ficar como marcador
+  // esmaecido) — "concluido" é o status que o fluxo de renovação (e qualquer
+  // encerramento manual) grava, então um contrato já renovado não aparece
+  // mais aqui. Encerramento "órfão" (sem continuidade) continua sinalizado
+  // pelo evento "renovacao_orfa" logo abaixo.
+  contratos.forEach(function(c) {
+    if (!c.data_fim || c.status === "cancelado" || c.status === "concluido") return;
+    var cl = clientes.find(function(x){return x.id==c.cliente_id;});
+    var ve = veiculos.find(function(x){return x.id==c.veiculo_id;});
+    eventos.push({
+      data: c.data_fim, tipo: "contrato",
+      cor: c.data_fim < hoje ? "#FF3B30" : "#007AFF",
+      /* 📑 (documento) em vez de 📋 (prancheta), que é genérica e se repete
+         em outras telas — aqui o evento é o contrato chegando ao fim. */
+      emoji: "📑",
+      titulo: "Venc. Contrato · " + nome2(cl),
+      sub: (ve&&ve.placa||"--") + " " + (ve&&ve.modelo||""),
+      quem: (cl&&cl.nome)||"--",
+      detalhe: (ve&&ve.placa||"--") + (ve&&ve.modelo ? " · " + ve.modelo : ""),
+      valor: null, fluxo: null,
+      tab: "contratos", id: c.id, acao: "renovar"
+    });
+  });
+
+  // CONTRATOS — emissão de fatura (20 dias antes do vencimento, se ainda não emitida)
+  contratos.forEach(function(c) {
+    if (!c.previsao_pagamento || c.status === "cancelado") return;
+    if (c.status_pagamento === "pago" || c.status_pagamento === "isento") return;
+    var refKey = "fat_" + c.id + "_" + c.previsao_pagamento.slice(0,7);
+    if (faturaContratoEmitida(refKey, receitas)) return;
+    var dtEmissaoStr = faturaEmissaoDataISO(c);
+    var cl = clientes.find(function(x){return x.id==c.cliente_id;});
+    var ve = veiculos.find(function(x){return x.id==c.veiculo_id;});
+    eventos.push({
+      data: dtEmissaoStr, tipo: "emissao",
+      cor: "#5856D6",
+      /* 🧾 (nota fiscal) em vez de 📤 (caixa de saída): diz o que é o evento e
+         deixa de colidir com o ícone das despesas, que também usava 📤. */
+      emoji: "🧾",
+      titulo: "Emitir Fatura " + calRenLabel(c) + " · " + fmtComp(c.previsao_pagamento),
+      sub: (cl&&cl.nome||"--") + " · " + (ve&&ve.placa||"--") + " · venc. " + fmtD(c.previsao_pagamento),
+      quem: (cl&&cl.nome)||"--",
+      detalhe: calRenLabel(c) + " · " + (ve&&ve.placa||"--") + " · venc. " + fmtD(c.previsao_pagamento),
+      /* valor sim (é o tamanho da fatura a emitir), fluxo NÃO: o mesmo dinheiro
+         já entra como "Pgto Contrato" na data do vencimento, e contar os dois
+         inflaria o total do mês. */
+      valor: numV(c.valor_total), fluxo: null,
+      /* chave explícita (é a mesma do fallback lá embaixo) porque os OUTROS
+         avisos de emissão a montam por faturaEmissaoChave — ver
+         [emissao-dispensada]. Se as duas divergirem, "resolvido" tira o
+         cartão da Agenda e deixa o resto cobrando. */
+      chave: faturaEmissaoChave(c),
+      tab: "financeiro", id: c.id, acao: "emitir", mesFat: c.previsao_pagamento.slice(0,7)
+    });
+  });
+
+  // RECEITAS AVULSAS — emissão de fatura ([emissao-avulsa]): mesmo aviso de Boletos, 20 dias antes do vencimento
+  faturasAvulsasAEmitir(receitas, contratos).forEach(function(r) {
+    var dtEmAv = faturaAvulsaEmissaoDataISO(r);
+    if (!dtEmAv) return;
+    var ctAv = r.contrato_id ? contratos.find(function(x){ return String(x.id) === String(r.contrato_id); }) : null;
+    var cliIdAv = r.cliente_id || (ctAv && ctAv.cliente_id) || null;
+    var veiIdAv = r.veiculo_id || (ctAv && ctAv.veiculo_id) || null;
+    var clAv = cliIdAv ? clientes.find(function(x){ return String(x.id) === String(cliIdAv); }) : null;
+    var veAv = veiIdAv ? veiculos.find(function(x){ return String(x.id) === String(veiIdAv); }) : null;
+    var vencAv = faturaAvulsaVencISO(r);
+    eventos.push({
+      data: dtEmAv, tipo: "emissao",
+      cor: "#5856D6", emoji: "🧾",
+      titulo: "Emitir Fatura · " + (r.descricao || r.categoria || "Receita"),
+      sub: ((clAv && clAv.nome) || "--") + " · " + ((veAv && veAv.placa) || "--") + " · venc. " + fmtD(vencAv),
+      quem: (clAv && clAv.nome) || "--",
+      detalhe: (r.descricao || r.categoria || "Receita") + " · venc. " + fmtD(vencAv),
+      /* valor sim, fluxo NÃO: o mesmo dinheiro já conta como receita no vencimento */
+      valor: numV(r.valor), fluxo: null,
+      chave: faturaAvulsaEmissaoChave(r),
+      tab: "financeiro", id: "av" + r.id, acao: "emitir", avulsa: true, mesFat: vencAv.slice(0,7)
+    });
+  });
+
+  // CONTRATOS — previsão de pagamento
+  contratos.forEach(function(c) {
+    if (!c.previsao_pagamento || c.status_pagamento === "pago" || c.status_pagamento === "isento") return;
+    var cl = clientes.find(function(x){return x.id==c.cliente_id;});
+    var ve = veiculos.find(function(x){return x.id==c.veiculo_id;});
+    eventos.push({
+      data: c.previsao_pagamento, tipo: "pagamento",
+      cor: c.previsao_pagamento < hoje ? "#FF3B30" : "#FF9500",
+      emoji: "💰",
+      titulo: "Pgto Contrato · " + fmtComp(c.previsao_pagamento) + " · " + fmtV(c.valor_total),
+      sub: (cl&&cl.nome||"--") + " · " + (ve&&ve.placa||"--") + (c.recorrente ? " · ↻ Recorrente" : ""),
+      quem: (cl&&cl.nome)||"--",
+      detalhe: (ve&&ve.placa||"--") + " · comp. " + fmtComp(c.previsao_pagamento) + (c.recorrente ? " · ↻ Recorrente" : ""),
+      /* valor = valor_total (Previsto), nunca valor_pago — regra do contrato
+         parcial. O que ainda falta entrar vai em `pendente`, que é o que os
+         totais por dia somam: previsto − parcela já recebida. */
+      valor: numV(c.valor_total), fluxo: "in",
+      pendente: ctSaldoReceber(c),
+      tab: "contratos", id: c.id, acao: "baixar"
+    });
+  });
+
+  // CONTRATOS — renovação incompleta (pai concluído aponta para filho que não existe mais)
+  var _hoje14strCal = _addDiasISO(hoje, -14);
+  contratos.forEach(function(c) {
+    if (c.status !== "concluido" || !c.renovado_para || idsContratosCal.has(String(c.renovado_para))) return;
+    if (!c.data_fim || c.data_fim < _hoje14strCal) return;
+    var cl = clientes.find(function(x){return x.id==c.cliente_id;});
+    eventos.push({
+      data: c.data_fim, tipo: "renovacao_orfa",
+      cor: "#FF3B30",
+      emoji: "⚠️",
+      titulo: "Renovação incompleta · Contrato " + calRenLabel(c) + " · " + (cl&&cl.nome||"--"),
+      sub: "Encerrou em " + fmtD(c.data_fim) + " sem contrato de continuidade",
+      chave: "renovacao_orfa|" + c.id + "|" + c.data_fim,
+      quem: (cl&&cl.nome)||"--",
+      detalhe: "Contrato " + calRenLabel(c) + " encerrou em " + fmtD(c.data_fim) + " sem continuidade",
+      valor: null, fluxo: null,
+      tab: "contratos"
+    });
+  });
+
+  // MULTAS — vencimento
+  multas.forEach(function(m) {
+    if (multaEncerrada(m)) return;
+    /* Quem decide se há cartão — e em que data — é a ETAPA ATUAL, uma fonte
+       de verdade só, a mesma do painel "Multas pendentes" (situacaoMulta):
+       sem isso a Agenda e o painel divergem sobre a mesma multa.
+
+       `prazo: null` (etapa "pago ao órgão") = não há o que cobrar ainda: o
+       órgão já foi pago e a cobrança ao cliente nem saiu.
+
+       ⚠️ Exigir `m.vencimento` aqui — como esta linha fazia — descartava a
+       multa ANTES de olhar a etapa. O boleto cobrado do cliente, com
+       vencimento próprio preenchido, sumia da Agenda só porque o vencimento
+       DO ÓRGÃO estava vazio naquele registro: das duas cobranças vencidas no
+       mesmo dia, só aparecia a que por acaso tinha o campo do órgão. A
+       retaguarda em `m.vencimento` continua existindo, mas dentro da
+       situacaoMulta, onde ela é o último recurso e não o porteiro. */
+    var _sitAg = situacaoMulta(m);
+    if (!_sitAg || !_sitAg.prazo) return;
+    var ve = veiculos.find(function(x){return x.id==m.veiculo_id;});
+    var cl = clientes.find(function(x){return x.id==m.cliente_id;});
+    /* [multa-cobranca-venc] O cartão fica no prazo da ETAPA ATUAL, não no
+       `m.vencimento` fixo. Enquanto a multa está em "Cobrado ao Cliente",
+       quem manda é o vencimento do boleto DELE: com a data do órgão o
+       cartão nascia semanas no passado — fora da janela da Agenda — e o
+       boleto do cliente vencia sem aparecer em lugar nenhum. */
+    var _dataAg = _sitAg.prazo;
+    var _ehCob = _sitAg.etapa === "cobrado_cli";
+    var _atrasadoAg = _dataAg < hoje;
+    eventos.push({
+      data: _dataAg, tipo: "multa",
+      cor: _atrasadoAg ? "#FF3B30" : "#FF9500",
+      emoji: _ehCob ? "📬" : "⚠️",
+      titulo: (_ehCob ? "Boleto ao cliente · " : "Multa ")
+            + (m.tipo||"") + " · " + (ve&&ve.placa||"--") + " · "
+            + fmtV(_ehCob ? (m.valor_cobrado || m.valor) : m.valor),
+      sub: (cl&&cl.nome||"--") + (_ehCob ? " · " + (_atrasadoAg ? "boleto venceu em " : "vence em ") + fmtD(_dataAg) : "")
+         + (m.descricao ? " · " + m.descricao : "") + (m.ait ? " · AIT " + m.ait : "") + " · #" + numCt(m.id),
+      /* A chave carrega a data da etapa: passou o boleto para outro
+         vencimento, o adiamento antigo não o esconde mais. */
+      chave: "multa|" + m.id + "|" + _dataAg,
+      quem: (ve&&ve.placa||"--") + (m.tipo ? " · " + m.tipo : ""),
+      detalhe: (cl&&cl.nome||"--") + (_ehCob ? " · " + (_atrasadoAg ? "cliente não pagou o boleto de " : "boleto do cliente vence em ") + fmtD(_dataAg) : "")
+             + (m.descricao ? " · " + m.descricao : "") + (m.ait ? " · AIT " + m.ait : ""),
+      /* `fluxo: null` na cobrança de propósito: a saída de caixa da multa já
+         foi contada no pagamento ao órgão. Contar o reembolso do cliente
+         como entrada é decisão de caixa que muda números que o usuário lê
+         todo dia — não fazer por conta própria ([contas-fluxo]). */
+      valor: numV(_ehCob ? (m.valor_cobrado || m.valor) : m.valor),
+      fluxo: _ehCob ? null : "out",
+      tab: "multas"
+    });
+  });
+
+  // MULTAS — prazo de indicação de condutor ao órgão
+  multas.forEach(function(m) {
+    if (m.status === "cancelada" || m.status === "cancelado") return;
+    if (indicacaoCondutorResolvida(m)) return;
+    var prazo = m.prazo_notificacao_orgao || m.vencimento || "";
+    if (!prazo) return;
+    var ve = veiculos.find(function(x){return x.id==m.veiculo_id;});
+    var cl = clientes.find(function(x){return x.id==m.cliente_id;});
+    var prazoEstourado = prazo < hoje;
+    eventos.push({
+      data: prazo, tipo: "multa_notif",
+      cor: prazoEstourado ? "#FF3B30" : "#FF9500",
+      emoji: "🏛️",
+      titulo: "Prazo notificação ao órgão · " + (m.tipo||"Multa") + " · " + (ve&&ve.placa||"--"),
+      sub: (cl&&cl.nome||"--") + " · indique o condutor até " + fmtD(prazo),
+      chave: "multa_notif|" + m.id + "|" + prazo,
+      quem: (ve&&ve.placa||"--") + " · " + (m.tipo||"Multa"),
+      detalhe: prazoEstourado
+        ? "prazo de indicação estourou em " + fmtD(prazo) + " · " + (cl&&cl.nome||"--")
+        : "indique o condutor até " + fmtD(prazo) + " · " + (cl&&cl.nome||"--"),
+      valor: null, fluxo: null,
+      tab: "multas", id: m.id,
+      /* Prazo estourado: não dá mais pra indicar o condutor, então o cartão
+         leva direto pro registro do desfecho "Órgão: Condutor Não
+         Identificado" em vez de só abrir a lista de multas. Dentro do prazo
+         segue só navegando — ainda dá tempo de indicar. */
+      acao: prazoEstourado ? "notificar" : null,
+      notifStatus: prazoEstourado ? "nao_localizou" : null
+    });
+  });
+
+  // VEÍCULOS — documentos
+  veiculos.forEach(function(v) {
+    if (v.status === "inativo" || v.status === "vendido") return;
+    [
+      { campo: v.venc_ipva,          emoji: "📄", nome: "IPVA",          cor: "#AF52DE" },
+      { campo: v.venc_seguro,        emoji: "🛡️", nome: "Seguro",         cor: "#32ADE6" },
+      { campo: v.venc_licenciamento, emoji: "🪪",  nome: "Licenciamento",  cor: "#5856D6" },
+      { campo: v.venc_revisao,       emoji: "🔧", nome: "Revisão",        cor: "#FF9500" }
+    ].forEach(function(d) {
+      if (!d.campo) return;
+      /* Licenciamento já marcado como feito no cadastro do veículo (tick
+         "licenciado", ver Frota) — não tem sentido continuar avisando na
+         Agenda de algo que o usuário já resolveu diretamente lá, mesmo sem
+         ter passado pelo botão "Marcar como resolvido" do cartão. Some do
+         mesmo jeito que "resolvido" some (só até o vencimento mudar de
+         novo). As outras categorias (IPVA/Seguro/Revisão) não têm campo
+         equivalente no cadastro, então não entram nessa checagem. */
+      if (d.nome === "Licenciamento" && v.licenciado) return;
+      eventos.push({
+        data: d.campo, tipo: "veiculo",
+        cor: d.campo < hoje ? "#FF3B30" : d.cor,
+        emoji: d.emoji,
+        titulo: "Venc. " + d.nome + " · " + (v.placa||"--"),
+        // Só o nome do modelo (primeira palavra), sem marca — mesmo padrão
+        // já usado nos cartões da grade de pendências do Dashboard (pedido
+        // do usuário: "Saveiro" em vez de "VW Saveiro Robust 1.6").
+        sub: (v.modelo||"").trim().split(" ")[0] + (v.ano ? " · " + v.ano : ""),
+        chave: "veiculo|" + v.id + "|" + d.nome + "|" + d.campo,
+        quem: d.nome + " · " + (v.placa||"--"),
+        detalhe: (v.modelo||"").trim().split(" ")[0] + (v.ano ? " · " + v.ano : ""),
+        valor: null, fluxo: null,
+        tab: "frota",
+        /* id + docNome: só pra fechar o ciclo inverso — resolver ESTE cartão
+           (Licenciamento) na Agenda marca sozinho o tick "licenciado" do
+           veículo (ver _agk2Marcar). As outras categorias de documento não
+           usam esses dois campos. */
+        id: v.id, docNome: d.nome
+      });
+    });
+  });
+
+  // VEÍCULOS — troca de pneus (por km rodado desde a troca, sem data própria —
+  // usa hoje como âncora, já que o alerta é uma condição do momento, não um
+  // vencimento datado; mantém a agenda como fonte única de todos os alertas).
+  veiculos.forEach(function(v) {
+    var sp = statusPneus(v);
+    if (!sp || (!sp.vencido && !sp.proximo)) return;
+    eventos.push({
+      data: hoje, tipo: "pneus",
+      cor: sp.vencido ? "#FF3B30" : "#FF9500",
+      emoji: "🛞",
+      titulo: (sp.vencido ? "Troca de pneus vencida · " : "Troca de pneus próxima · ") + (v.placa||"--"),
+      sub: sp.vencido
+        ? (sp.rodado.toLocaleString("pt-BR") + " km rodados desde a troca (vida útil " + sp.vida.toLocaleString("pt-BR") + " km)")
+        : ("faltam " + sp.restante.toLocaleString("pt-BR") + " km"),
+      /* Chave presa à quilometragem da última troca, não à data: este alerta
+         é condição de momento (ancorado em `hoje`), então uma chave com data
+         mudaria sozinha todo dia e o "resolvido" duraria até a meia-noite.
+         Assim ele vale até a próxima troca de pneu, que é o que encerra o
+         assunto de verdade. */
+      chave: "pneus|" + v.id + "|" + (v.pneus_km_troca == null ? "" : v.pneus_km_troca),
+      quem: (v.placa||"--") + " · " + (sp.vencido ? "troca vencida" : "troca próxima"),
+      detalhe: sp.vencido
+        ? (sp.rodado.toLocaleString("pt-BR") + " km desde a troca (vida útil " + sp.vida.toLocaleString("pt-BR") + " km)")
+        : ("faltam " + sp.restante.toLocaleString("pt-BR") + " km"),
+      valor: null, fluxo: null,
+      tab: "frota"
+    });
+  });
+
+  // VEÍCULOS — revisão por KM (idem: condição por quilometragem, sem data própria)
+  veiculos.forEach(function(v) {
+    var sr = statusRevisaoKm(v);
+    if (!sr || (!sr.vencida && !sr.proxima)) return;
+    eventos.push({
+      data: hoje, tipo: "revisao_km",
+      cor: sr.vencida ? "#FF3B30" : "#FF9500",
+      emoji: "🔧",
+      titulo: (sr.vencida ? "Revisão vencida por KM · " : "Revisão próxima por KM · ") + (v.placa||"--"),
+      sub: sr.vencida
+        ? (sr.atual.toLocaleString("pt-BR") + " km · " + Math.abs(sr.falta).toLocaleString("pt-BR") + " km além da revisão")
+        : ("faltam " + sr.falta.toLocaleString("pt-BR") + " km (revisão em " + sr.meta.toLocaleString("pt-BR") + " km)"),
+      /* Idem pneus: presa à meta de km da revisão, não ao dia de hoje. */
+      chave: "revisao_km|" + v.id + "|" + (v.km_revisao_proxima == null ? "" : v.km_revisao_proxima),
+      quem: (v.placa||"--") + " · " + (sr.vencida ? "revisão vencida (km)" : "revisão próxima (km)"),
+      detalhe: sr.vencida
+        ? (sr.atual.toLocaleString("pt-BR") + " km · " + Math.abs(sr.falta).toLocaleString("pt-BR") + " km além da revisão")
+        : ("faltam " + sr.falta.toLocaleString("pt-BR") + " km (revisão em " + sr.meta.toLocaleString("pt-BR") + " km)"),
+      valor: null, fluxo: null,
+      tab: "frota"
+    });
+  });
+
+  // CNH — clientes
+  clientes.forEach(function(cl) {
+    if (!cl.vencimento_cnh) return;
+    eventos.push({
+      data: cl.vencimento_cnh, tipo: "cnh",
+      cor: cl.vencimento_cnh < hoje ? "#FF3B30" : "#FF9500",
+      emoji: "🪪",
+      titulo: "Venc. CNH · " + (cl.nome||"--"),
+      sub: "Cat. " + (cl.categoria_cnh||"--") + " · CNH " + (cl.cnh||"--"),
+      chave: "cnh|" + cl.id + "|" + cl.vencimento_cnh,
+      quem: cl.nome||"--",
+      detalhe: "Cat. " + (cl.categoria_cnh||"--") + " · CNH " + (cl.cnh||"--"),
+      valor: null, fluxo: null,
+      tab: "clientes"
+    });
+  });
+
+  // CONTAS — a pagar / a receber
+  contas.forEach(function(c) {
+    if (!c.vencimento) return;
+    if (c.status === "pago" || c.status === "cancelado" || c.status === "recebido" || c.data_pagamento) return;
+    var isRec = c.tipo === "receber";
+    var atrasada = c.vencimento < hoje;
+    eventos.push({
+      data: c.vencimento, tipo: "conta",
+      cor: atrasada ? "#FF3B30" : (isRec ? "#34C759" : "#FF9500"),
+      emoji: isRec ? "📥" : "📤",
+      titulo: (isRec ? "A Receber" : "A Pagar") + " · " + (c.descricao||"--") + " · " + fmtV(c.valor),
+      sub: (c.categoria||"") + (c.observacoes ? " · " + c.observacoes : ""),
+      chave: "conta|" + c.id + "|" + c.vencimento,
+      quem: c.descricao||"--",
+      detalhe: (isRec ? "A Receber" : "A Pagar") + (c.categoria ? " · " + c.categoria : "") + (c.observacoes ? " · " + c.observacoes : ""),
+      valor: numV(c.valor), fluxo: isRec ? "in" : "out",
+      tab: "financeiro"
+    });
+  });
+
+  // DESPESAS operacionais — usa resolverDespesasDoMes para incluir recorrentes corretamente
+  var mesesParaResolver = [];
+  for (var _mi = -1; _mi <= 2; _mi++) {
+    var _d = new Date(ano, mes + _mi, 1);
+    mesesParaResolver.push(_d.getFullYear() + "-" + String(_d.getMonth()+1).padStart(2,"0"));
+  }
+  var despesasJaAdicionadas = new Set();
+  mesesParaResolver.forEach(function(mesStr) {
+    var despMes = resolverDespesasDoMes(despesas, mesStr);
+    despMes.forEach(function(d) {
+      if (!d.data) return;
+      // A despesa (inclusive a vinculada à manutenção) é o ÚNICO compromisso
+      // financeiro na Agenda. A manutenção segue apenas no histórico do carro.
+      if (d.status === "pago" || d.data_pagamento) return;
+      var chave = (d.id||d.data+(d.descricao||"")) + "_" + mesStr;
+      if (despesasJaAdicionadas.has(chave)) return;
+      despesasJaAdicionadas.add(chave);
+      var atrasada = d.data < hoje;
+      eventos.push({
+        data: d.data, tipo: "despesa",
+        cor: atrasada ? "#FF3B30" : "#FF9500",
+        emoji: "📤",
+        titulo: "Despesa · " + (d.descricao||"--") + " · " + fmtV(d.valor),
+        sub: (d.categoria||"") + (d.recorrente ? " · ↻ Recorrente" : "") + (d.observacoes ? " · " + d.observacoes : ""),
+        quem: d.descricao||"--",
+        detalhe: (d.categoria||"") + (d.recorrente ? " · ↻ Recorrente" : "") + (d.observacoes ? " · " + d.observacoes : ""),
+        valor: numV(d.valor), fluxo: "out",
+        tab: "financeiro", id: d.id, acao: "baixar"
+      });
+    });
+  });
+
+  // Manutenções sem despesa serão tratadas separadamente, nunca duplicadas.
+  var manutIdsComDespesa = new Set();
+  despesas.forEach(function(d){
+    var m=agManutencaoDaDespesa(d,manutencoes);
+    if(m) manutIdsComDespesa.add(String(m.id));
+    if(d.manutencao_id) manutIdsComDespesa.add(String(d.manutencao_id));
+  });
+
+  // MANUTENÇÕES — prazo (saída) vencido, veículo ainda em oficina
+  manutencoes.filter(function(m){ return m.status === "em_andamento" && m.data_saida && m.data_saida < hoje; }).forEach(function(m) {
+    var ve = veiculos.find(function(v){ return v.id == m.veiculo_id; });
+    eventos.push({
+      data: m.data_saida, tipo: "manutencao_prazo",
+      cor: "#AF52DE",
+      emoji: "🔧",
+      titulo: "Manutenção com prazo vencido · " + (ve&&ve.placa||"--") + " · " + (m.tipo||"Manutenção"),
+      sub: "Previsão de saída " + fmtD(m.data_saida),
+      chave: "manutencao_prazo|" + m.id + "|" + m.data_saida,
+      quem: (ve&&ve.placa||"--") + " · " + (m.tipo||"Manutenção"),
+      detalhe: "prazo vencido · previsão de saída " + fmtD(m.data_saida),
+      valor: null, fluxo: null,
+      tab: "manutencao"
+    });
+  });
+
+  /* MANUTENÇÕES — previsão/atraso de pagamento (registro direto na manutenção,
+     sem despesa vinculada). Tinha `&& dt < hoje`, que só criava o evento
+     depois de vencido — diferente de despesa/contrato, que sempre entram na
+     Agenda na própria data prevista, passada ou futura. Sem isso, uma
+     manutenção a vencer contava no "Saldo projetado" do Início (via
+     _manTotalKpi/filtrarManParaBarras, que não filtra por data) mas nunca
+     aparecia como evento datado na Agenda até ficar atrasada — o saldo
+     acumulado dia a dia nunca refletia esse valor, ficando permanentemente
+     divergente do card "Saldo nas contas"/"Saldo projetado" (regra de
+     cobertura de dados e de consistência do CLAUDE.md). */
+  manutencoes.filter(function(m){
+    if (m.status_financeiro === "pago" || !!m.data_pagamento) return false;
+    if (manutIdsComDespesa.has(String(m.id)) || agManutencaoTemDespesa(m,despesas,manutencoes)) return false;
+    var dt = m.data_previsao_pagamento || m.data_entrada || "";
+    return !!dt;
+  }).forEach(function(m) {
+    var ve = veiculos.find(function(v){ return v.id == m.veiculo_id; });
+    var dt = m.data_previsao_pagamento || m.data_entrada;
+    eventos.push({
+      data: dt, tipo: "manutencao",
+      cor: dt < hoje ? "#FF3B30" : "#FF9500",
+      emoji: "🔧",
+      titulo: "Manutenção · " + (ve&&ve.placa||"--") + " · " + (m.tipo||"Manutenção") + " · " + fmtV(m.custo),
+      sub: fmtD(dt),
+      chave: "manutencao|" + m.id + "|" + dt,
+      quem: (ve&&ve.placa||"--") + " · " + (m.tipo||"Manutenção"),
+      detalhe: fmtD(dt),
+      valor: numV(m.custo), fluxo: "out",
+      tab: "manutencao"
+    });
+  });
+
+  // RECEITAS operacionais (apenas avulsas — as vinculadas a contratos já aparecem como "Pgto Contrato").
+  // Já recebida/isenta não entra — mesmo padrão de despesa (só paga não some) e
+  // contrato/multa (só pago não some): evento de agenda é sempre algo a resolver.
+  receitas.forEach(function(r) {
+    if (!r.data) return;
+    if (r.ref_fatura) return;
+    if (r.status === "recebido" || r.status === "isento") return;
+    eventos.push({
+      data: r.data, tipo: "receita",
+      cor: "#34C759",
+      emoji: "📥",
+      titulo: "Receita · " + (r.descricao||"--") + " · " + fmtV(r.valor),
+      sub: (r.categoria||"") + (r.forma_pagamento ? " · " + r.forma_pagamento : ""),
+      quem: r.descricao||"--",
+      detalhe: (r.categoria||"") + (r.forma_pagamento ? " · " + r.forma_pagamento : ""),
+      valor: numV(r.valor), fluxo: "in",
+      tab: "financeiro", id: r.id, acao: "baixar"
+    });
+  });
+
+  // RESERVAS — data de retirada (entrada do cliente)
+  reservas.forEach(function(rs) {
+    if (!rs.data_retirada || rs.status === "cancelada") return;
+    var ve = veiculos.find(function(x){ return x.id==rs.veiculo_id; });
+    eventos.push({
+      data: rs.data_retirada, tipo: "reserva",
+      cor: rs.status === "confirmada" ? "#30C768" : "#FF9500",
+      emoji: "📅",
+      titulo: "Reserva · " + (rs.nome||"--") + (rs.veiculo ? " · " + rs.veiculo : (ve ? " · " + ve.placa : "")),
+      sub: "Retirada " + fmtD(rs.data_retirada) + (rs.data_devolucao ? " → " + fmtD(rs.data_devolucao) : "") + " · " + (rs.status === "confirmada" ? "✓ confirmada" : "pendente"),
+      chave: "reserva|" + rs.id + "|" + rs.data_retirada,
+      quem: (rs.nome||"--") + (rs.veiculo ? " · " + rs.veiculo : (ve ? " · " + ve.placa : "")),
+      detalhe: "retirada " + fmtD(rs.data_retirada) + (rs.data_devolucao ? " → " + fmtD(rs.data_devolucao) : "") + " · " + (rs.status === "confirmada" ? "✓ confirmada" : "pendente"),
+      valor: null, fluxo: null,
+      tab: "reservas"
+    });
+  });
+
+  // RESERVAS — data em que a reserva chegou (sempre lançada no dia do recebimento)
+  var _recebidasEm = {};
+  try { _recebidasEm = JSON.parse(localStorage.getItem("ag_reservas_recebidas_em") || "{}") || {}; } catch(e) {}
+  reservas.forEach(function(rs) {
+    if (rs.status === "cancelada") return;
+    var dataChegada = _recebidasEm[String(rs.id)];
+    if (!dataChegada) return;
+    var ve = veiculos.find(function(x){ return x.id==rs.veiculo_id; });
+    eventos.push({
+      data: dataChegada, tipo: "reserva_recebida",
+      cor: "#5AC8FA",
+      emoji: "📩",
+      titulo: "Reserva recebida · " + (rs.nome||"--") + (rs.veiculo ? " · " + rs.veiculo : (ve ? " · " + ve.placa : "")),
+      sub: "Recebida em " + fmtD(dataChegada) + (rs.data_retirada ? " · Retirada " + fmtD(rs.data_retirada) : ""),
+      chave: "reserva_recebida|" + rs.id,
+      quem: (rs.nome||"--") + (rs.veiculo ? " · " + rs.veiculo : (ve ? " · " + ve.placa : "")),
+      detalhe: "recebida em " + fmtD(dataChegada) + (rs.data_retirada ? " · retirada " + fmtD(rs.data_retirada) : ""),
+      valor: null, fluxo: null,
+      tab: "reservas"
+    });
+  });
+
+  // ORÇAMENTO PESSOAL
+  // [orc-recorrente-status-cru] Item recorrente carrega no `status` cru o
+  // resultado da ÚLTIMA baixa real (pode ser de meses atrás) — usar esse
+  // status direto pra decidir "pago ou não" faz uma recorrente vencida
+  // sumir da Agenda (e do "Atrasados") se ela já foi paga alguma vez no
+  // passado, mesmo com o ciclo do mês atual ainda pendente.
+  // [orc-um-card-por-mes-devido] buildAgendaEventos é chamada UMA VEZ POR MÊS
+  // da janela de lookback (ver mesesCobertos em CalendarioKanban2/AGK2:
+  // AGK2_LOOKBACK_ATRASO=6 meses pra trás quando o mês selecionado é o atual)
+  // — cada chamada recebe `ano`/`mes` dizendo qual mês esta passada representa
+  // (`_refMes`). Uma recorrente pendente há 3 meses (jul/ago/set nunca pagos)
+  // tem que virar 3 CARDS distintos, um por mês em aberto — não um só,
+  // sempre reprojetado pro mês real de hoje (bug reportado: "só mostra
+  // atrasados desse mês", os meses anteriores sumiam por trás do card único
+  // do mês atual). Por isso cada passada projeta pro SEU PRÓPRIO `_refMes`,
+  // não pro mês real — `chave` inclui a data, então os cards de meses
+  // diferentes não colidem no dedup de CalendarioKanban2.
+  function _orcEmOf(it) { return it.data ? it.data.slice(0, 7) : it.mes; }
+  var _refMesOrc = (ano != null && mes != null) ? (ano + "-" + String(mes + 1).padStart(2, "0")) : hoje.slice(0, 7);
+  orcItens.forEach(function(it) {
+    var em = _orcEmOf(it);
+    var data, jaPago;
+    if (!it.recorrente) {
+      data = it.data || (it.mes ? it.mes + "-01" : null);
+      if (!data) return;
+      jaPago = it.status === "pago" || it.status === "recebido" || it.data_pagamento;
+    } else if (!em || em > _refMesOrc) {
+      return; // item ainda não existia nesse mês da janela
+    } else if (em === _refMesOrc) {
+      data = it.data || (it.mes ? it.mes + "-01" : null);
+      if (!data) return;
+      jaPago = it.status === "pago" || it.status === "recebido" || it.data_pagamento;
+    } else {
+      var temFilhoNoMesOrc = orcItens.some(function(x) { return String(x.recorrencia_origem_id) === String(it.id) && _orcEmOf(x) === _refMesOrc; });
+      if (temFilhoNoMesOrc) return; // o filho concreto desse mês já gera o próprio evento
+      var diaOrc = it.data ? parseInt(it.data.slice(8, 10), 10) : 1;
+      var anoOrc = parseInt(_refMesOrc.slice(0, 4), 10), mesNOrc = parseInt(_refMesOrc.slice(5, 7), 10);
+      var ultimoDiaOrc = new Date(anoOrc, mesNOrc, 0).getDate();
+      var diaProjOrc = Math.min(diaOrc, ultimoDiaOrc);
+      data = _refMesOrc + "-" + (diaProjOrc < 10 ? "0" + diaProjOrc : String(diaProjOrc));
+      jaPago = false;
+    }
+    if (jaPago) return;
+    var isDespesa = it.tipo === "despesa" || !it.tipo;
+    var atrasada = data < hoje;
+    eventos.push({
+      /* tipo separado por despesa/receita (não mais um "orcamento" único):
+         pedido do usuário pra Pessoal usar a MESMA cor de família da
+         despesa/receita da Estilo (AGK2_TIPO_FAMILIA/AGK2_TONE) em vez de
+         uma cor própria — o rótulo "Pessoal" continua igual nos dois
+         (M4_CAT_LABEL), só a cor/ícone da bandeira que passam a ser
+         idênticos ao par Locadora. */
+      data: data, tipo: isDespesa ? "orcamento_despesa" : "orcamento_receita",
+      cor: isDespesa ? (atrasada ? "#FF3B30" : "#FF9500") : "#34C759",
+      emoji: isDespesa ? "💲" : "💵",
+      titulo: (isDespesa ? "Pessoal · " : "Receita Pessoal · ") + (it.descricao||"--") + " · " + fmtV(it.valor),
+      sub: (it.categoria||"") + (it.recorrente ? " · ↻ Recorrente" : ""),
+      chave: "orcamento|" + it.id + "|" + data,
+      quem: it.descricao||"--",
+      detalhe: (isDespesa ? "" : "receita · ") + (it.categoria||"") + (it.recorrente ? " · ↻ Recorrente" : ""),
+      valor: numV(it.valor), fluxo: isDespesa ? "out" : "in",
+      // "pessoal" (não "financeiro"!) — pendência do Orçamento Pessoal não pode
+      // abrir no Financeiro da Estilo/Locadora, que é outro dinheiro/tela.
+      // _agk2Executar trata esse valor especial e manda pro modoDash "pessoal"
+      // dentro de Início (Orçamento Pessoal não tem aba própria hoje).
+      // id/acao (mesma convenção de despesa/receita) — permite que o clique no
+      // cartão leve direto ao item específico lá, pronto pra editar ou baixar.
+      id: it.id, acao: "baixar",
+      tab: "pessoal"
+    });
+  });
+
+  // LEMBRETES — anotação manual do usuário, sem baixa nem tela própria: a
+  // única ação possível é "Marcar como resolvido" (ou adiar), igual a CNH,
+  // documento de veículo etc. (ver `semAcao` em _agk2ModalAcao).
+  lembretes.forEach(function(l) {
+    if (!l.data) return;
+    eventos.push({
+      data: l.data, tipo: "lembrete",
+      cor: l.data < hoje ? "#FF3B30" : "#FFCC00",
+      emoji: "🔔",
+      titulo: "Lembrete · " + (l.texto||"--") + (l.hora ? " · " + l.hora : ""),
+      sub: [l.hora ? ("⏰ " + l.hora) : "", lembreteRecTexto(l)].filter(Boolean).join(" · "),
+      chave: "lembrete|" + l.id,
+      recorrente: !!l.recorrencia,
+      quem: l.texto||"--",
+      detalhe: [l.hora ? ("⏰ " + l.hora) : "", lembreteRecTexto(l)].filter(Boolean).join(" · "),
+      valor: null, fluxo: null,
+      tab: null, id: l.id
+    });
+  });
+
+  /* Chave estável de cada cartão, pra poder adiá-lo ou dá-lo por resolvido.
+     Inclui a DATA do vencimento de propósito: renovado o licenciamento, a data
+     muda, a chave muda e o alerta volta sozinho no ciclo seguinte — que é
+     exatamente o que se quer de um "resolvido". Os alertas por quilometragem
+     trazem chave própria (ver `pneus` e `revisao_km` acima), já que a data
+     deles é sempre hoje. */
+  eventos.forEach(function(ev) {
+    if (!ev.chave) ev.chave = ev.tipo + "|" + (ev.id != null ? ev.id : (ev.quem || ev.titulo || "")) + "|" + (ev.data || "");
+  });
+  /* O que o usuário deu por resolvido some de vez — não há mais cartão pra
+     mostrar em nenhuma data. O que foi ADIADO precisa continuar aparecendo,
+     só que na NOVA data escolhida (não mais na original) — antes o cartão
+     só ficava oculto até o instante do adiamento passar e, quando reaparecia,
+     voltava pra data de vencimento ORIGINAL (que já tinha passado, virando
+     "Atrasados"), nunca pra data que o usuário escolheu. Resultado: o cartão
+     "sumia" e não aparecia nem na data agendada (nunca existiu ali) nem na
+     original (ficava escondido até o prazo vencer) — bug reportado pelo
+     usuário. Reatribuindo `data` pra data do adiamento, o resto da Agenda
+     (agrupamento por dia, "Atrasados" etc.) já posiciona o cartão sozinho,
+     sem precisar de nenhuma lógica extra de "esconder até tal hora". */
+  var _mapaAdia = agAdiaMapa();
+  return eventos.reduce(function(acc, ev) {
+    var r = _mapaAdia[ev.chave];
+    if (r) {
+      /* [agenda-resolvido-nao-quita] "Marcar como resolvido" existe pra
+         pendência que se resolve FORA do sistema (licenciamento, IPVA, CNH,
+         pneus…) — o próprio modal diz isso, e por isso o botão só aparece
+         quando o cartão NÃO tem ação de baixa (`semAcao` em _agk2ModalAcao).
+         Um cartão COM baixa (contrato, despesa, receita, orçamento pessoal)
+         tem fonte da verdade própria no banco: ele some sozinho quando o
+         registro é realmente quitado (jaPago/temFilhoNoMesOrc etc. acima).
+         Deixar o marcador `resolvido` esconder um desses seria esconder uma
+         dívida ainda em aberto PRA SEMPRE, sem nenhuma tela pra ver ou
+         desfazer isso — e foi exatamente o conflito reportado: o cartão
+         sumia da Agenda, o banco continuava sem a baixa e todos os painéis
+         seguiam cobrando "a pagar". Então `resolvido` nunca oculta cartão
+         com ação de baixa/renovação; só o adiamento (`ate`) vale pra eles,
+         e adiar apenas reposiciona o cartão na nova data, nunca o apaga.
+
+         "Emitir Fatura" (acao:"emitir") NÃO é baixa e por isso continua
+         resolvível: emitir é papelada, não dinheiro — o recebimento tem
+         cartão próprio ("Pgto Contrato", acao:"baixar") que segue cobrando.
+         É o que atende a empresa pra quem não se emite fatura nenhuma
+         (ver [emissao-dispensada]). */
+      var _temBaixaReal = ev.acao === "baixar" || ev.acao === "renovar";
+      if (r.resolvido && !_temBaixaReal) return acc;
+      if (r.ate) { ev = Object.assign({}, ev, { data: String(r.ate).slice(0,10), adiadoPara: r.ate }); }
+    }
+    acc.push(ev);
+    return acc;
+  }, []);
+}
+function _agk2DiaUtil(iso){
+  if (!iso || iso.length < 10) return iso;
+  var d = new Date(iso.slice(0,10)+"T12:00:00"), w = d.getDay();
+  if (w === 6) d.setDate(d.getDate()+2); else if (w === 0) d.setDate(d.getDate()+1); else return iso;
+  return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+}
+var M4_CAT_LABEL = {
+  contrato:"Venc. Contrato", pagamento:"Pagto Contrato", emissao:"Emitir Fatura",
+  renovacao_orfa:"Renovação", multa:"Multa", multa_notif:"Notif. Multa",
+  veiculo:"Documento", cnh:"CNH", conta:"Conta", despesa:"Despesa",
+  manutencao:"Manutenção", manutencao_prazo:"Manutenção", receita:"Receita",
+  reserva:"Reserva", reserva_recebida:"Reserva",
+  orcamento_despesa:"Pessoal", orcamento_receita:"Pessoal",
+  pneus:"Pneus", revisao_km:"Revisão", lembrete:"Lembrete"
+};
+</script>
+<script>
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id), fmt=d=>new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'long',year:'numeric'}).format(d), key=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`, parse=k=>{let [y,m,d]=k.split('-').map(Number);return new Date(y,m-1,d,12)}, wd=['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'];
@@ -86,15 +1087,15 @@ function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function render(){renderWeek();renderEvents();renderNotes();renderTasks();renderPlan()}
 function renderWeek(){let start=new Date(selected);start.setDate(selected.getDate()-selected.getDay());let html='';for(let i=0;i<7;i++){let d=new Date(start);d.setDate(start.getDate()+i);let k=key(d),has=[...events,...dbEvents].some(e=>e.date===k);html+=`<button class="week-day ${d.getDay()===0||d.getDay()===6?'weekend ':''}${k===key(selected)?'selected ':''}${has?'has-events':''}" data-day="${k}"><span class="dow">${['DOM','SEG','TER','QUA','QUI','SEX','SÁB'][i]}</span><span class="num">${d.getDate()}</span><span class="mark"></span></button>`}$('weekStrip').innerHTML=html;$('monthLabel').textContent=selected.toLocaleDateString('pt-BR',{month:'long',year:'numeric'});$('weekStrip').querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selected=parse(b.dataset.day);render()})}
 let open={};
-const ico=(p,c,f)=>`<svg viewBox="0 0 48 48" width="44" height="44"><path d="${p}" fill="${f}" stroke="${c}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+const ico=(p,c,f)=>`<svg viewBox="0 0 48 48" width="42" height="42"><path d="${p}" fill="${f}" stroke="${c}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
 const ICONS={in:ico('M5 12h38v24H5zM21 24a3 3 0 106 0a3 3 0 10-6 0','#3a9e6e','#c6e3d5'),tax:ico('M6 18L24 7l18 11zM12 22v14M24 22v14M36 22v14M7 41h34','#d9513f','#f5cdc7'),card:ico('M5 11h38v26H5zM5 19h38M11 30h7','#6366b8','#d6d5ea'),doc:ico('M12 6h18l8 8v28H12zM18 24h14M18 32h14','#c9821f','#f6e2c6')};
 const money=v=>{let [i,c]=Number(v).toLocaleString('pt-BR',{minimumFractionDigits:2}).split(',');return `R$ ${i}<small>,${c}</small>`};
-function kind(e){if(e.source!=='sistema')return '';if(e.table==='receitas'||e.field==='previsao_pagamento'||(e.table==='contas'&&/receb|receita/i.test(e.tipo||'')))return 'in';return ['despesas','contas','multas'].includes(e.table)||e.field==='data_previsao_pagamento'?'out':''}
+function kind(e){if(e.source==='sistema')return e.fluxo||'';if(e.source!=='sistema')return '';if(e.table==='receitas'||e.field==='previsao_pagamento'||(e.table==='contas'&&/receb|receita/i.test(e.tipo||'')))return 'in';return ['despesas','contas','multas'].includes(e.table)||e.field==='data_previsao_pagamento'?'out':''}
 function renderEvents(){let today=key(new Date()),days={};
-for(let e of [...events,...dbEvents]){if(filter!=='Todos'&&e.category!==filter)continue;let late=e.date<today&&!!kind(e),d=late?today:e.date;if(d<key(selected))continue;(days[d]??=[]).push(e)}
+for(let e of [...events,...dbEvents]){if(filter!=='Todos'&&e.category!==filter)continue;let late=e.date<today,d=late?today:e.date;if(d<key(selected))continue;(days[d]??=[]).push(e)}
 $('filterBtn').innerHTML=['Todos',...new Set([...events,...dbEvents].map(e=>e.category))].map(c=>`<option ${c===filter?'selected':''}>${esc(c)}</option>`).join('');
 let html=Object.keys(days).sort().slice(0,15).map(d=>{let l=days[d].sort((a,b)=>a.date.localeCompare(b.date)),out=l.filter(e=>kind(e)==='out').reduce((t,e)=>t+(Number(e.valor)||0),0),show=open[d]?l:l.slice(0,2),more=l.length-show.length,dt=parse(d);
-return `<article class="group"><div class="ghead" data-open="${d}"><span>${dt.toLocaleDateString('pt-BR',{weekday:'short'}).replace('.','').toUpperCase()}&nbsp; ${dt.getDate()} ${dt.toLocaleDateString('pt-BR',{month:'short'}).replace('.','').toUpperCase()}</span><span class="right">${out?`<span class="amount">${money(out)}</span>`:''}<button class="chev">${open[d]?'⌃':'⌄'}</button></span></div>${show.map((e,i)=>{let k=kind(e),n=Math.round((parse(today)-parse(e.date))/864e5);return `<div class="event"><div class="ico">${ICONS[k==='in'?'in':e.table==='multas'?'tax':/cart[aã]o/i.test(e.title)?'card':'doc']}</div><div class="detail"><b>${esc(e.title)}</b><small>${esc([e.category,e.description.split(' · ').filter(x=>!/^(R\$|Status)/.test(x)).join(' · ')].filter(Boolean).join(' · '))}</small></div><div class="side">${k&&e.valor!=null?`<div class="value ${k}">${money(e.valor)}</div>`:''}${n>0?`<span class="late">${n} dias</span>`:''}${more&&i===show.length-1?`<button class="more" data-open="${d}">+${more}</button>`:''}${e.source?'':`<button class="chev" data-del="${esc(e.id)}">×</button>`}</div></div>`}).join('')}</article>`}).join('');
+return `<article class="group"><div class="ghead" data-open="${d}"><span>${dt.toLocaleDateString('pt-BR',{weekday:'short'}).replace('.','').toUpperCase()}&nbsp; ${dt.getDate()} ${dt.toLocaleDateString('pt-BR',{month:'short'}).replace('.','').toUpperCase()}</span><span class="right">${out?`<span class="amount">${money(out)}</span>`:''}<button class="chev">${open[d]?'⌃':'⌄'}</button></span></div>${show.map((e,i)=>{let k=kind(e),n=Math.round((parse(today)-parse(e.date))/864e5);return `<div class="event"><div class="ico">${ICONS[k==='in'?'in':/multa/.test(e.tipo)?'tax':/cart[aã]o/i.test(e.title)?'card':'doc']}</div><div class="detail"><b>${esc(e.title)}</b><small>${esc([e.category,e.description.split(' · ').filter(x=>!/^(R\$|Status)/.test(x)).slice(0,1).join('')].filter(Boolean).join(' · '))}</small></div><div class="side">${k&&e.valor!=null?`<div class="value ${k}">${money(e.valor)}</div>`:''}${n>0?`<span class="late">${n} dias</span>`:''}${more&&i===show.length-1?`<button class="more" data-open="${d}">+${more}</button>`:''}${e.source?'':`<button class="chev" data-del="${esc(e.id)}">×</button>`}</div></div>`}).join('')}</article>`}).join('');
 $('timeline').innerHTML=html||`<div class="empty">${syncState==='loading'?'Carregando compromissos…':syncState==='error'?'Conecte ao Sistema Estilo para ver a agenda.':'Nenhum compromisso.'}</div>`;
 $('timeline').querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>{open[b.dataset.open]=!open[b.dataset.open];renderEvents()});
 $('timeline').querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{if(confirm('Excluir este compromisso?')){events=events.filter(e=>String(e.id)!==b.dataset.del);save('events',events);render()}});}
@@ -109,10 +1110,8 @@ const savedTheme=localStorage.getItem('calendar_theme');if(savedTheme)document.d
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));t.classList.add('active');document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));$(t.dataset.panel).classList.add('active')});
 /* Integração de leitura com a mesma sessão Supabase do Sistema Estilo. */
 const SB_URL='https://jsyiriqtzpbuqvjrkwin.supabase.co',SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpzeWlyaXF0enBidXF2anJrd2luIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMwMDEyNjksImV4cCI6MjA4ODU3NzI2OX0.BCeCKcwLGnrRhfaFryeTbbCRoGyt3wRPlZzfsxuV0mM';
-function readSystemSession(){
- try{let x=JSON.parse(localStorage.getItem('ag_session_v1')||'null');if(x&&x.access_token)return x;}catch(e){}
- return null;
-}
+const OWN='estiloAgenda_session';
+function readSystemSession(){for(const k of [OWN,'ag_session_v1']){try{let x=JSON.parse(localStorage.getItem(k)||'null');if(!x?.access_token)continue;if(k===OWN)return x;let exp=x.expires_at<1e12?x.expires_at*1000:x.expires_at;if(exp>Date.now()+90000)return {access_token:x.access_token}}catch(e){}}return null}
 const dateFields={
  contratos:[['data_fim','Vencimento de contrato','📑'],['previsao_pagamento','Pagamento de contrato','💰']],
  multas:[['vencimento','Vencimento de multa','⚠️'],['prazo_notificacao_orgao','Prazo de multa','⚠️']],
@@ -123,13 +1122,19 @@ const dateFields={
  veiculos:[['venc_ipva','IPVA','🚘'],['venc_seguro','Seguro do veículo','🛡️'],['venc_licenciamento','Licenciamento','📄'],['venc_revisao','Revisão do veículo','🔧'],['vencimento_cnh','CNH','🪪']],
  clientes:[['vencimento_cnh','Vencimento de CNH','🪪']], lembretes:[['data','Lembrete','🔔']]
 };
-function valDate(v){if(!v)return null;let m=String(v).match(/^(\d{4}-\d{2}-\d{2})/);return m?m[1]:null}
-function asEvents(table,rows,clients,vehicles){let out=[];for(const r of rows||[]){let st=String(r.status_pagamento||r.status||'').toLowerCase();if(['cancelado','cancelada','concluido','pago','paga','recebida','recebido','isento','excluido'].includes(st)||r.data_pagamento)continue;if(table==='manutencao'&&r.data_saida&&st!=='em_andamento')continue;let cl=(clients||[]).find(x=>String(x.id)===String(r.cliente_id));let ve=(vehicles||[]).find(x=>String(x.id)===String(r.veiculo_id));for(const [field,label,icon] of dateFields[table]||[]){let d=valDate(r[field]||((table==='despesas'||table==='receitas')?r.data:null));if(!d)continue;if(table==='reservas'&&st==='cancelada')continue;if(table==='receitas'&&st==='recebido')continue;let title=table==='contratos'?'Venc. Contrato · '+(cl?.nome||'Cliente'):table==='reservas'?'Reserva · '+(r.nome||cl?.nome||'Cliente'):table==='multas'?'Multa · '+(ve?.placa||r.placa||'Veículo'):table==='lembretes'?'Lembrete · '+(r.texto||''):r.descricao||r.nome||r.texto||r.titulo||label;let extra=[];if(ve?.placa||r.placa)extra.push(ve?.placa||r.placa);if(ve?.modelo||r.modelo)extra.push(ve?.modelo||r.modelo);if(cl?.nome)extra.push(cl.nome);if(r.status)extra.push('Status: '+r.status);if(r.valor!=null)extra.push('R$ '+Number(r.valor).toLocaleString('pt-BR',{minimumFractionDigits:2}));out.push({id:`${table}-${r.id}-${field}`,date:d,title:String(title),description:extra.join(' · '),category:label,icon,source:'sistema',tipo:r.tipo,table,field,valor:r.valor,time:r.hora||r.horario||'',status:st})}}return out}
-async function refreshSystemSession(sess){let rr=await fetch(SB_URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:sess.refresh_token})});let fresh=await rr.json();if(!rr.ok)throw Error(fresh.error_description||fresh.msg||fresh.message||'Sessão expirada');sess.access_token=fresh.access_token;sess.refresh_token=fresh.refresh_token;sess.expires_at=Date.now()+(fresh.expires_in||3600)*1000;localStorage.setItem('ag_session_v1',JSON.stringify(sess));return sess}
+function systemEvents(x){let hoje=key(new Date()),fim=new Date();fim.setDate(fim.getDate()+45);let max=key(fim),seen={},out=[];
+ for(let i=-6;i<=1;i++){let m=new Date();m.setDate(1);m.setMonth(m.getMonth()+i);
+  for(const ev of buildAgendaEventos({contratos:x.contratos,multas:x.multas,veiculos:x.veiculos,clientes:x.clientes,contas:x.contas,despesas:x.despesas,receitas:x.receitas,reservas:x.reservas,manutencoes:x.manutencao,orcItens:x.orcamento_pessoal,lembretes:x.lembretes,hoje,ano:m.getFullYear(),mes:m.getMonth()})){
+   let k=ev.chave||ev.tipo+'|'+ev.data+'|'+ev.titulo;if(!ev.data||ev.data>max||seen[k])continue;seen[k]=1;
+   out.push({id:k,date:_agk2DiaUtil(ev.data),title:ev.quem||ev.titulo,category:M4_CAT_LABEL[ev.tipo]||ev.tipo,description:ev.detalhe||'',valor:ev.valor,fluxo:ev.fluxo,tipo:ev.tipo,source:'sistema'})}}
+ return out}
+let refreshing;
+function refreshSystemSession(sess){return refreshing??=doRefresh(sess).finally(()=>refreshing=null)}
+async function doRefresh(sess){let rr=await fetch(SB_URL+'/auth/v1/token?grant_type=refresh_token',{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({refresh_token:sess.refresh_token})});let fresh=await rr.json();if(!rr.ok)throw Error(fresh.error_description||fresh.msg||fresh.message||'Sessão expirada');sess.access_token=fresh.access_token;sess.refresh_token=fresh.refresh_token;sess.expires_at=Date.now()+(fresh.expires_in||3600)*1000;localStorage.setItem(OWN,JSON.stringify(sess));return sess}
 function connectAccount(){$('login').returnValue='';$('login').showModal()}
 $('connectAccount').onclick=connectAccount;
 $('login').onclose=async()=>{if($('login').returnValue!=='ok')return;let email=$('email').value,password=$('pass').value;$('pass').value='';if(!email||!password)return;
- try{let r=await fetch(SB_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:email.trim(),password})});let j=await r.json();if(!r.ok)throw Error(j.error_description||j.msg||j.message||'Falha no login');let sess={usuario:j.user||{},access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Date.now()+(j.expires_in||3600)*1000};localStorage.setItem('ag_session_v1',JSON.stringify(sess));await loadSystemEvents()}catch(e){alert('Não foi possível entrar: '+e.message);console.error(e)}}
+ try{let r=await fetch(SB_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:SB_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:email.trim(),password})});let j=await r.json();if(!r.ok)throw Error(j.error_description||j.msg||j.message||'Falha no login');let sess={usuario:j.user||{},access_token:j.access_token,refresh_token:j.refresh_token,expires_at:Date.now()+(j.expires_in||3600)*1000};localStorage.setItem(OWN,JSON.stringify(sess));await loadSystemEvents()}catch(e){alert('Não foi possível entrar: '+e.message);console.error(e)}}
 async function allRows(url,headers,rows){let all=rows;while(rows.length===1000){let r=await fetch(url+'&offset='+all.length,{headers});if(!r.ok)throw Error('HTTP '+r.status);rows=await r.json();all=all.concat(rows)}return all}
 async function loadSystemEvents(){
  if(!dbEvents.length){syncState='loading';renderEvents()}let sess=readSystemSession();
@@ -138,10 +1143,10 @@ async function loadSystemEvents(){
  try{
   if(sess.refresh_token&&(!sess.expires_at||sess.expires_at<Date.now()+90000))sess=await refreshSystemSession(sess);
   let token=sess.access_token,headers={apikey:SB_KEY,Authorization:'Bearer '+token};
-  const names=Object.keys(dateFields);
+  const names=['clientes','veiculos','contratos','multas','contas','despesas','receitas','reservas','manutencao','lembretes','orcamento_pessoal'];
   let results=await Promise.all(names.map(async t=>{let url=SB_URL+'/rest/v1/'+encodeURIComponent(t)+'?select=*&order=id.asc&limit=3000';try{let r=await fetch(url,{headers});if(r.status===401&&sess.refresh_token){sess=await refreshSystemSession(sess);headers={apikey:SB_KEY,Authorization:'Bearer '+sess.access_token};r=await fetch(url,{headers})}if(!r.ok){let msg=await r.text();throw Error(t+' HTTP '+r.status+': '+msg.slice(0,180))}return {table:t,rows:await allRows(url,headers,await r.json()),error:null}}catch(e){console.warn('[Agenda] tabela indisponível',t,e);return {table:t,rows:[],error:e.message}}}));
   let data=Object.fromEntries(results.map(x=>[x.table,x.rows]));let clients=data.clientes||[],vehicles=data.veiculos||[];
-  dbEvents=names.flatMap(t=>asEvents(t,data[t]||[],clients,vehicles));
+  dbEvents=systemEvents(data);
   let failures=results.filter(x=>x.error);syncState=failures.length===names.length?'error':failures.length?'partial':'ok';render();
   $('timeline').insertAdjacentHTML('beforeend',`<div class="sync-foot" style="text-align:center;color:var(--muted);font-size:11px;padding:8px">${syncState==='ok'?'Sincronizado':'Sincronização parcial'} · ${dbEvents.length} eventos · ${failures.length} tabelas com falha</div>`);
  }catch(e){syncState='error';dbEvents=[];render();console.error('[Agenda] Sincronização falhou:',e);$('connectAccount').style.display='block'}

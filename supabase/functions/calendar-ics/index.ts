@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+// Apple subscription endpoint: token-protected iCalendar feed.
 
 /* Esta function gera o .ics assinável (botão "🔔 Assinar" da tela Calendário)
    e precisa ser A MESMA fonte de verdade que a Agenda do app (buildAgendaEventos,

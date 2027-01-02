@@ -99,7 +99,7 @@ Deno.serve(async (_req) => {
 
   const idsContratos = new Set((contratos || []).map((c: any) => String(c.id)));
 
-  type Ev = { data: string; tipo: string; emoji: string; titulo: string; sub?: string; id?: any; acao?: string; chave?: string };
+  type Ev = { data: string; tipo: string; emoji: string; titulo: string; sub?: string; id?: any; acao?: string; chave?: string; hora?: string | null; duracao_minutos?: number | null; notificacao_minutos?: number | null; notificacao_em?: string | null; manual?: boolean };
   const evs: Ev[] = [];
 
   // CONTRATOS — vencimento (some quando renovado/concluído, mesmo padrão de
@@ -493,11 +493,16 @@ Deno.serve(async (_req) => {
 
   // Lembretes manuais
   (lembretes || []).forEach((l: any) => {
-    if (!l.data) return;
+    if (!l.data || l.deleted_at) return;
+    const ehEvento = l.tipo === "evento";
     evs.push({
-      data: l.data, tipo: "lembrete", emoji: "🔔",
-      titulo: "Lembrete · " + (l.texto || "--") + (l.hora ? " · " + l.hora : ""),
-      chave: "lembrete|" + l.id,
+      data: l.data, tipo: ehEvento ? "evento_agenda" : "lembrete", emoji: ehEvento ? "📅" : "🔔",
+      titulo: (ehEvento ? "Evento · " : "Lembrete · ") + (l.texto || "--") + (l.hora ? " · " + String(l.hora).slice(0,5) : ""),
+      sub: [l.descricao || "", l.categoria || ""].filter(Boolean).join(" · "),
+      chave: "lembrete|" + l.id, id: l.id,
+      hora: l.hora || null, duracao_minutos: l.duracao_minutos || null,
+      notificacao_minutos: l.notificacao_minutos ?? null, notificacao_em: l.notificacao_em || null,
+      manual: true,
     });
   });
 
@@ -543,26 +548,49 @@ Deno.serve(async (_req) => {
     "X-PUBLISHED-TTL:PT1H",
   ];
 
+  function utcBasic(date: Date): string { return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z"); }
+  function escIcs(s: any): string { return esc(s).replace(/\\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;"); }
   eventos.forEach((ev) => {
     if (!ev.data) return;
     const d = ev.data.replace(/-/g, "");
-    const dtEnd = new Date(ev.data + "T12:00:00");
-    dtEnd.setDate(dtEnd.getDate() + 1);
-    const dEnd = dtEnd.toISOString().split("T")[0].replace(/-/g, "");
-    const isFuture = ev.data >= hoje;
+    const isTimed = !!ev.hora;
+    let start: Date | null = null, end: Date | null = null;
+    if (isTimed) {
+      const hhmm = String(ev.hora).slice(0,5);
+      start = new Date(ev.data + "T" + hhmm + ":00-03:00");
+      end = new Date(start.getTime() + Math.max(1, Number(ev.duracao_minutos) || 60) * 60000);
+    } else {
+      end = new Date(ev.data + "T12:00:00");
+      end.setDate(end.getDate() + 1);
+    }
     lines.push("BEGIN:VEVENT");
     lines.push("UID:" + uid(ev.tipo, ev.data, ev.titulo));
     lines.push("DTSTAMP:" + dtstamp);
     lines.push("SEQUENCE:0");
-    lines.push("DTSTART;VALUE=DATE:" + d);
-    lines.push("DTEND;VALUE=DATE:" + dEnd);
-    lines.push("SUMMARY:" + esc((ev.emoji ? ev.emoji + " " : "") + ev.titulo));
-    if (ev.sub) lines.push("DESCRIPTION:" + esc(ev.sub));
-    if (isFuture) {
+    if (isTimed && start && end) {
+      lines.push("DTSTART:" + utcBasic(start));
+      lines.push("DTEND:" + utcBasic(end));
+    } else {
+      lines.push("DTSTART;VALUE=DATE:" + d);
+      lines.push("DTEND;VALUE=DATE:" + end!.toISOString().split("T")[0].replace(/-/g, ""));
+    }
+    lines.push("SUMMARY:" + escIcs((ev.emoji ? ev.emoji + " " : "") + ev.titulo));
+    if (ev.sub) lines.push("DESCRIPTION:" + escIcs(ev.sub));
+    let trigger: string | null = null;
+    if (ev.notificacao_em) {
+      const custom = new Date(ev.notificacao_em);
+      if (!isNaN(custom.getTime())) trigger = "TRIGGER;VALUE=DATE-TIME:" + utcBasic(custom);
+    } else if (ev.notificacao_minutos !== null && ev.notificacao_minutos !== undefined) {
+      const mins = Math.max(0, Number(ev.notificacao_minutos) || 0);
+      trigger = "TRIGGER:-PT" + mins + "M";
+    } else if (!ev.manual && ev.data >= hoje) {
+      trigger = "TRIGGER:-PT9H";
+    }
+    if (trigger) {
       lines.push("BEGIN:VALARM");
-      lines.push("TRIGGER:-PT9H");
+      lines.push(trigger);
       lines.push("ACTION:DISPLAY");
-      lines.push("DESCRIPTION:" + esc(ev.titulo));
+      lines.push("DESCRIPTION:" + escIcs(ev.titulo));
       lines.push("END:VALARM");
     }
     lines.push("END:VEVENT");

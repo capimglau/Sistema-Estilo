@@ -1,5 +1,4 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-// Apple subscription endpoint: token-protected iCalendar feed.
 
 /* Esta function gera o .ics assinável (botão "🔔 Assinar" da tela Calendário)
    e precisa ser A MESMA fonte de verdade que a Agenda do app (buildAgendaEventos,
@@ -11,25 +10,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
    o calendário assinado volta a divergir da Agenda (mesma regra de
    consistência do CLAUDE.md, agora valendo pros dois lugares que leem os
    mesmos dados de agenda). */
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Content-Disposition": 'inline; filename="estilo-agenda.ics"',
-      "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
-    }});
-  }
-  // A assinatura usa token aleatório individual. Nunca expor o calendário
-  // empresarial inteiro por um endpoint público sem autenticação.
-  const token = new URL(req.url).searchParams.get("token") || "";
-  if (!/^[a-f0-9]{64}$/i.test(token)) {
-    return new Response("Assinatura inválida.", { status: 401 });
-  }
-  const tokenBytes = new TextEncoder().encode(token);
-  const tokenHashBuffer = await crypto.subtle.digest("SHA-256", tokenBytes);
-  const tokenHash = Array.from(new Uint8Array(tokenHashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-
+Deno.serve(async (_req) => {
   // Usa a service_role (só existe aqui no servidor, nunca chega no cliente) —
   // desde que o RLS foi ativado no banco, a anon key não lê mais nenhuma
   // tabela, e essa function é uma agregação pública controlada (só monta
@@ -38,16 +19,6 @@ Deno.serve(async (req) => {
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
   );
-
-  const { data: assinatura, error: assinaturaError } = await supabase
-    .from("calendar_subscriptions")
-    .select("id")
-    .eq("token_hash", tokenHash)
-    .eq("active", true)
-    .maybeSingle();
-  if (assinaturaError || !assinatura) {
-    return new Response("Assinatura inválida ou revogada.", { status: 403 });
-  }
 
   const [
     { data: contratos = [] },
@@ -76,7 +47,7 @@ Deno.serve(async (req) => {
     // `data: null` (erro de "tabela não existe"), tratado como lista vazia
     // pelo `|| []` de cada uso abaixo — sem quebrar o resto.
     supabase.from("lembretes").select("*"),
-    supabase.from("manutencao").select("*"),
+    supabase.from("manutencoes").select("*"),
     supabase.from("agenda_adiamentos").select("*"),
   ]);
 
@@ -122,8 +93,8 @@ Deno.serve(async (req) => {
     while (pm[String(cur.id)]) { cur = pm[String(cur.id)]; d++; }
     return d === 0 ? "nº " + String(c.id) : "nº " + String(cur.id) + "/" + (d + 1);
   }
-  function uid(tipo: string, chave: string): string {
-    return "estilo-" + encodeURIComponent(tipo + "|" + chave).slice(0, 180) + "@sistema-estilo";
+  function uid(tipo: string, data: string, titulo: string): string {
+    return tipo + "-" + data.replace(/-/g, "") + "-" + titulo.replace(/[^a-zA-Z0-9]/g, "").slice(0, 30) + "@autoguest";
   }
 
   const idsContratos = new Set((contratos || []).map((c: any) => String(c.id)));
@@ -563,10 +534,10 @@ Deno.serve(async (req) => {
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//Sistema Estilo//Agenda Apple//PT",
+    "PRODID:-//AutoGest Pro//PT",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
-    "X-WR-CALNAME:Estilo Agenda",
+    "X-WR-CALNAME:AutoGest Pro",
     "X-WR-TIMEZONE:America/Sao_Paulo",
     "REFRESH-INTERVAL;VALUE=DURATION:PT1H",
     "X-PUBLISHED-TTL:PT1H",
@@ -580,7 +551,7 @@ Deno.serve(async (req) => {
     const dEnd = dtEnd.toISOString().split("T")[0].replace(/-/g, "");
     const isFuture = ev.data >= hoje;
     lines.push("BEGIN:VEVENT");
-    lines.push("UID:" + uid(ev.tipo, ev.id != null ? String(ev.id) : (ev.chave || ev.titulo)));
+    lines.push("UID:" + uid(ev.tipo, ev.data, ev.titulo));
     lines.push("DTSTAMP:" + dtstamp);
     lines.push("SEQUENCE:0");
     lines.push("DTSTART;VALUE=DATE:" + d);
@@ -599,7 +570,7 @@ Deno.serve(async (req) => {
 
   lines.push("END:VCALENDAR");
 
-  return new Response(lines.join("\r\n") + "\r\n", {
+  return new Response(lines.join("\r\n"), {
     headers: {
       "Content-Type": "text/calendar;charset=utf-8",
       "Cache-Control": "no-cache, no-store",

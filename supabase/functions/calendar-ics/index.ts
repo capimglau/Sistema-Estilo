@@ -451,7 +451,7 @@ Deno.serve(async (_req) => {
   function orcEmOf(it: any): string { return it.data ? it.data.slice(0, 7) : it.mes; }
   const orcChavesVistas = new Set<string>();
   mesesOrc.forEach((refMes) => {
-    (orcItens || []).forEach((it: any) => {
+    (orcItens || []).filter((it: any) => !it.deleted_at).forEach((it: any) => {
       const em = orcEmOf(it);
       let data: string | null, jaPago: boolean;
       if (!it.recorrente) {
@@ -470,7 +470,7 @@ Deno.serve(async (_req) => {
         if (!data) return;
         jaPago = it.status === "pago" || it.status === "recebido" || !!it.data_pagamento;
       } else {
-        const temFilhoNoMes = (orcItens || []).some((x: any) => String(x.recorrencia_origem_id) === String(it.id) && orcEmOf(x) === refMes);
+        const temFilhoNoMes = (orcItens || []).some((x: any) => !x.deleted_at && String(x.recorrencia_origem_id) === String(it.id) && orcEmOf(x) === refMes);
         if (temFilhoNoMes) return;
         const diaOrc = it.data ? parseInt(it.data.slice(8, 10), 10) : 1;
         const anoOrc = parseInt(refMes.slice(0, 4), 10), mesNOrc = parseInt(refMes.slice(5, 7), 10);

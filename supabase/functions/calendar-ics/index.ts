@@ -121,8 +121,8 @@ Deno.serve(async (req) => {
     while (pm[String(cur.id)]) { cur = pm[String(cur.id)]; d++; }
     return d === 0 ? "nº " + String(c.id) : "nº " + String(cur.id) + "/" + (d + 1);
   }
-  function uid(tipo: string, data: string, titulo: string): string {
-    return "estilo-" + encodeURIComponent(tipo + "|" + data + "|" + titulo).slice(0, 180) + "@sistema-estilo";
+  function uid(tipo: string, chave: string): string {
+    return "estilo-" + encodeURIComponent(tipo + "|" + chave).slice(0, 180) + "@sistema-estilo";
   }
 
   const idsContratos = new Set((contratos || []).map((c: any) => String(c.id)));
@@ -579,7 +579,7 @@ Deno.serve(async (req) => {
     const dEnd = dtEnd.toISOString().split("T")[0].replace(/-/g, "");
     const isFuture = ev.data >= hoje;
     lines.push("BEGIN:VEVENT");
-    lines.push("UID:" + uid(ev.tipo, ev.data, ev.titulo));
+    lines.push("UID:" + uid(ev.tipo, ev.id != null ? String(ev.id) : (ev.chave || ev.titulo)));
     lines.push("DTSTAMP:" + dtstamp);
     lines.push("SEQUENCE:0");
     lines.push("DTSTART;VALUE=DATE:" + d);
